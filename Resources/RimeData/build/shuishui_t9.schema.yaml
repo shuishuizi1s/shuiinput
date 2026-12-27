@@ -1,0 +1,59 @@
+__build_info:
+  rime_version: 1.16.1
+engine:
+  filters:
+    - uniquifier
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - script_translator
+key_binder:
+  import_preset: default
+menu:
+  page_size: 20
+punctuator:
+  import_preset: default
+schema:
+  description: "睡睡输入法九宫格拼音方案（共享全拼词库，支持分词符 '）"
+  name: "睡睡九宫格"
+  schema_id: shuishui_t9
+  version: 1.1
+speller:
+  algebra:
+    - "erase/^xx$/"
+    - "abbrev/^([a-z]).+$/$1/"
+    - "abbrev/^([zcs]h).+$/$1/"
+    - "derive/^([nl])ve$/$1ue/"
+    - "derive/^([jqxy])u/$1v/"
+    - "derive/^([a-z]+)$/\\U$1/"
+    - "xlit/ABCDEFGHIJKLMNOPQRSTUVWXYZ/22233344455566677778889999/"
+  alphabet: 23456789zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+  initials: 23456789zyxwvutsrqponmlkjihgfedcba
+switches:
+  - name: ascii_mode
+    reset: 0
+  - name: full_shape
+    reset: 0
+translator:
+  always_show_comments: true
+  dictionary: shuishui_pinyin
+  enable_completion: true
+  enable_sentence: true
+  enable_user_dict: true
+  prism: shuishui_t9
+  spelling_hints: 24

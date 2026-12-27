@@ -1,0 +1,31 @@
+import UIKit
+
+/// Common edges for the four-row keypad, sidebar and drawers. Round only the final edges.
+struct KeyboardGrid {
+    static let gap: CGFloat = 7
+    let size: CGSize
+    let scale: CGFloat
+    let gap: CGFloat
+
+    init(size: CGSize, scale: CGFloat, gap: CGFloat = Self.gap) {
+        self.size = size
+        self.scale = scale
+        self.gap = gap
+    }
+
+    var rowHeight: CGFloat { (size.height - 3 * gap) / 4 }
+
+    func frame(row: Int, col: Int, rowSpan: Int = 1, colSpan: Int = 1) -> CGRect {
+        let unit = (size.width - 4 * gap) / (3 + 2 * 0.86)
+        func edge(_ column: Int) -> CGFloat {
+            if column == 0 { return 0 }
+            if column == 5 { return size.width + gap }
+            return unit * (0.86 + CGFloat(column - 1)) + CGFloat(column) * gap
+        }
+        let x = edge(col)
+        let pitch = rowHeight + gap
+        return KeyboardThemeResolver.pixelAlign(
+            CGRect(x: x, y: CGFloat(row) * pitch, width: edge(col + colSpan) - gap - x,
+                   height: pitch * CGFloat(rowSpan) - gap), scale: scale)
+    }
+}

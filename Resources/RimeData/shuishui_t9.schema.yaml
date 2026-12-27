@@ -1,0 +1,63 @@
+# Rime schema - ShuiShui iOS 26 T9 Pinyin (Shares shuishui_pinyin dictionary)
+schema:
+  schema_id: shuishui_t9
+  name: 睡睡九宫格
+  version: "1.1"
+  description: 睡睡输入法九宫格拼音方案（共享全拼词库，支持分词符 '）
+
+switches:
+  - name: ascii_mode
+    reset: 0
+  - name: full_shape
+    reset: 0
+
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - script_translator
+  filters:
+    - uniquifier
+
+speller:
+  alphabet: "23456789zyxwvutsrqponmlkjihgfedcba"
+  initials: "23456789zyxwvutsrqponmlkjihgfedcba"
+  delimiter: " '"
+  algebra:
+    - erase/^xx$/
+    - abbrev/^([a-z]).+$/$1/
+    - abbrev/^([zcs]h).+$/$1/
+    - derive/^([nl])ve$/$1ue/
+    - derive/^([jqxy])u/$1v/
+    # Keep lowercase pinyin (for locked T9 syllables) AND derive T9 digits 2-9
+    - derive/^([a-z]+)$/\U$1/
+    - xlit/ABCDEFGHIJKLMNOPQRSTUVWXYZ/22233344455566677778889999/
+
+translator:
+  dictionary: shuishui_pinyin
+  prism: shuishui_t9
+  spelling_hints: 24
+  always_show_comments: true
+  enable_user_dict: true
+  enable_sentence: true
+  enable_completion: true
+
+punctuator:
+  import_preset: default
+
+key_binder:
+  import_preset: default

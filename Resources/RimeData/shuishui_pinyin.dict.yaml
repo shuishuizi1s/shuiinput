@@ -1,0 +1,23 @@
+# Rime dictionary - ShuiShui Mobile Pinyin (slim rime-ice subset)
+---
+name: shuishui_pinyin
+version: "2026.3"
+sort: by_weight
+import_tables:
+  - cn_dicts/8105
+  - cn_dicts/base_mobile
+...
+睡睡	shui shui	50000
+睡睡输入法	shui shui shu ru fa	50000
+我今天	wo jin tian	50000
+你今天	ni jin tian	40000
+我今晚	wo jin wan	20000
+你今晚	ni jin wan	20000
+你明天	ni ming tian	20000
+你昨天	ni zuo tian	20000
+太搞笑	tai gao xiao	36000
+太好笑	tai hao xiao	30000
+太搞笑了	tai gao xiao le	48000
+太好笑了	tai hao xiao le	40000
+太搞笑了吧	tai gao xiao le ba	24000
+太好笑了吧	tai hao xiao le ba	20000

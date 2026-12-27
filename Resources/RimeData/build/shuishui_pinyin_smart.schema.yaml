@@ -1,0 +1,90 @@
+__build_info:
+  rime_version: 1.16.1
+engine:
+  filters:
+    - uniquifier
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - script_translator
+key_binder:
+  import_preset: default
+menu:
+  page_size: 20
+punctuator:
+  import_preset: default
+schema:
+  description: "睡睡输入法 26 键全拼方案（基于雾凇拼音精简词库）"
+  name: "睡睡全拼（邻键纠错）"
+  schema_id: shuishui_pinyin_smart
+  version: 1.0
+speller:
+  algebra:
+    - "erase/^xx$/"
+    - "abbrev/^([a-z]).+$/$1/"
+    - "abbrev/^([zcs]h).+$/$1/"
+    - "derive/^([nl])ve$/$1ue/"
+    - "derive/^([jqxy])u/$1v/"
+    - "derive/un$/uen/"
+    - "derive/ui$/uei/"
+    - "derive/iu$/iou/"
+    - "derive/([zcs])h([aeiu].*)$/h$1$2/"
+    - "derive/([zcs])h([aeiu])$/$1$2h/"
+    - "derive/^([wghk])ai$/$1ia/"
+    - "derive/^([wfghkz])ei$/$1ie/"
+    - "derive/^([jqx])ie$/$1ei/"
+    - "derive/([rtypsdghklzcbnm])ao$/$1oa/"
+    - "derive/^([ypfm])ou$/$1uo/"
+    - "derive/([aeiou])ng$/$1gn/"
+    - "derive/([aeio])ng$/n$1g/"
+    - "derive/([jqxndltbpm])ian$/$1ain/"
+    - "derive/([qtpdjlxbnm])iao$/$1ioa/"
+    - "derive/([qtpdjlxbnm])iao$/$1oia/"
+    - "derive/([qjlxn])iang$/$1aing/"
+    - "derive/([rtsghkzc])ui$/$1iu/"
+    - "derive/([qjlxnm])iu$/$1ui/"
+    - "derive/^([gh])ao$/$1aoo/"
+    - "derive/^([bpmfdtnlgkhzcsr])ao$/a$1o/"
+    - "derive/^([bpmfdlgkhzcsr])a$/a$1/"
+    - "derive/^([tdgkhzcs])uo$/$1up/"
+    - "derive/^([bpmnlxjqy])in$/$1im/"
+    - "derive/^([bpmtdngkhzcs])ai$/a$1i/"
+    - "derive/ong$/on/"
+    - "derive/ong$/png/"
+    - "derive/([aeio])ng$/$1nng/"
+    - "derive/^([bpmfdtnlgkhzcsr])ao$/$1qo/"
+    - "derive/^([bpmfdtnlgkhzcsr])ao$/$1wo/"
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+switches:
+  - name: ascii_mode
+    reset: 0
+  - name: full_shape
+    reset: 0
+translator:
+  always_show_comments: true
+  dictionary: shuishui_pinyin
+  enable_completion: true
+  enable_correction: true
+  enable_sentence: true
+  enable_user_dict: true
+  preedit_format:
+    - "xform/([nl])v/$1ü/"
+    - "xform/([nl])ue/$1üe/"
+    - "xform/([jqxy])v/$1u/"
+  prism: shuishui_pinyin_smart
+  spelling_hints: 24

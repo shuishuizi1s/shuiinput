@@ -1,0 +1,2 @@
+SS_CLOUD_CONTAINER = iCloud.com.shuishui.input
+CODE_SIGN_ENTITLEMENTS = $(SRCROOT)/$(TARGET_NAME)/$(TARGET_NAME).Cloud.entitlements

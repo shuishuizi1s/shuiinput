@@ -1,0 +1,77 @@
+# 睡睡输入法（ShuiShuiInput）
+
+基于 Rime 的开源输入法，支持 iOS 17+ 与 macOS 14+。默认使用本地词库，可选端侧 AI 和联网建议。
+
+**[Mac 安装、iPhone 配对与开发指南](Mac/README.md)** · Mac 原生输入法支持全拼、五笔和英文。剪贴板可选自动收录、加密直连与双向历史同步。验证码按普通文本处理。iCloud 另需支持 CloudKit 的签名。
+
+## iOS 核心特性
+
+- **零配置内置四大模式**（全部启用时左上角显示 **`睡｜九 全 英 五`**，停用的方案自动隐藏）：
+  1. **九宫格拼音（`shuishui_t9`）**：定制 iOS 26 5×4 网格，首格 `,。?!` 连击循环（`，`→`。`→`？`→`！`），删除「选拼音」并将空格键横跨中三列拉长，删除与双行高回车之间为独立 **`分词`** 键。
+  2. **26 键全拼（`shuishui_pinyin`）**：基于雾凇拼音 10 万高频精简词库 + 8105 标准字表，支持可开关顶部独立数字行、按键上划标点。
+  3. **纯 86 版五笔（`wubi86`）**：纯粹不混拼音，支持四码唯一自动上屏与键面字根角标提示。
+  4. **26 键英文**：直出 + Shift / CapsLock + 双击空格句号。
+- **本地纠错**可在主 App 的「设置 → 本地纠错」中为全拼和英文分别选择关闭、保守、标准或增强，默认标准。两种纠错均可离线使用。
+  - 全拼使用 Rime 1.16.1 和雾凇拼音的错拼规则，标准和增强会结合按键落点调整候选顺序。例如输入 `zhognguo` 后可按空格选取“中国”，回车保留原编码。
+  - 英文使用适配键盘内存限制的 SymSpellSwift，结合英文词频、前一个词、按键落点和 iOS 拼写检查。输入空格、常用标点或回车时检查当前单词，更正后立即退格可以恢复原拼写。
+- **26 键滑动改选**支持按住字母，参考放大的气泡滑向目标字母，再松手输入。上划标点仍优先识别。
+- **高频顺手交互**：单层直通触摸路由消除键帽死区、热区动态偏移、空格键左右滑移光标、删除键长按阶梯加速 + 左滑清空编码、多行候选抽屉、本地短语与跨设备剪贴板。
+- **纯本地极简视觉**：iOS 经典浅灰底色（`#D4D7DD` / 深色 `#1C1C1E`）+ 圆角白键帽细黑线描边 + 全套原生 SF Symbols 矢量图标（零 Emoji 渲染）。
+- **严格隐私与内存控制**：键盘扩展使用 UIKit，默认不联网。单方案切换 + 内存告警自动释放 Session 缓存。
+
+## 本地、端侧 AI 与联网输入
+
+在主 App **设置 → 输入模式** 分别选择「中文候选」和「选词后联想」。新安装默认都用本地词库。升级时保留已有联网偏好。
+
+| 选项 | 本地 | 端侧 AI | 联网 |
+| --- | --- | --- | --- |
+| 中文候选 | Rime 原有排序与纠错 | 根据光标前最多两个汉字调整全拼、九宫格和五笔候选 | 全拼和九宫格向百度查询拼音候选 |
+| 选词后联想（也可关闭） | 使用内置联想表 | 根据刚选中的词调整联想顺序，补充高概率续字 | 将刚选中的 1 至 8 个汉字发送给百度搜索建议 |
+
+选择两项「端侧 AI」即可离线使用模型，无需下载、完全访问或联网。随键盘内置的 Core ML 小模型约 780 KiB，支持短上下文下一字预测。词库先显示，预测结果按需补充。缺少上下文、模型不可用或内存紧张时使用本地结果。输入内容不会作为模型训练数据保存。
+
+拼音或五笔选词后可连续点选，例如「今天」→「天气」→「真好」。联想只追加点选的部分。点 × 关闭本次联想，继续输入、删除、回车或空格按原意执行。英文不触发这两类查询。
+
+联网前需分别确认数据用途，并在 **系统设置 → 通用 → 键盘 → 键盘 → 睡睡输入法** 中打开「允许完全访问」。单独授权不会自动开启联网。请求通过 HTTPS 传输，百度会收到查询和 IP 地址。未授权、超时或断网时仍可使用本地候选及本地联想。输入敏感内容前请确认两项都未选择联网。
+
+两项联网功能均依赖第三方接口，可能限流或变更。联网联想基于搜索补全，可能出现热门搜索用语。云拼音的接口用法参考 [Fcitx 5 Cloud Pinyin](https://github.com/fcitx/fcitx5-chinese-addons/blob/master/modules/cloudpinyin/backend.cpp)，客户端以 Swift 独立实现。
+
+## 文档索引
+
+- [DEVELOPMENT.md](file:///Volumes/数据/shaninput/DEVELOPMENT.md)：完整开发文档（系统架构、触摸与数据流、UI/九宫格规范、Rime 词库维护、内存与联网边界、真机调试与后续规划）。
+- [THIRD_PARTY_LICENSES.md](file:///Volumes/数据/shaninput/THIRD_PARTY_LICENSES.md)：开源依赖与词库许可说明。
+
+## 目录结构
+
+- `Packages/ShuiShuiLogic/`：纯 Swift 核心模型、手势状态机、连击标点引擎、热区偏移与布局定义（支持 macOS 快速 `swift test`）。
+- `Packages/ShuiShuiKit/`：iOS 17+ 套件，包含 `ShuiShuiRimeObjC`（`librime` 桥接）、`ShuiShuiRimeEngine`（词库部署与适配）与 `ShuiShuiKeyboardUI`（纯 UIKit 键盘界面）。
+- `ShuiShuiKeyboard/`：iOS Keyboard Extension 入口。
+- `ShuiShuiInputApp/`：轻量化 SwiftUI 宿主设置与试打 App。
+- `Resources/RimeData/`：精简零 Lua Rime 方案与词库。
+- `Frameworks/`：通用双架构 `librime` 及 C++ 依赖 XCFramework（`ios-arm64` + `ios-arm64_x86_64-simulator`）。
+- `Scripts/`：Xcode 工程生成脚本与联网边界静态审计脚本。
+
+## 构建与测试
+
+```bash
+# 1. 运行纯 Swift 核心逻辑单元测试（macOS）
+swift test --package-path Packages/ShuiShuiLogic --scratch-path /tmp/shuishui-swift-build
+
+# 2. 联网边界静态审计
+bash Scripts/audit_zero_network.sh
+
+# 3. 生成/刷新 Xcode 工程并在 iOS 模拟器编译
+python3 Scripts/generate_xcodeproj.py
+xcodebuild -project ShuiShuiInput.xcodeproj \
+  -scheme ShuiShuiInputApp \
+  -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath /tmp/shuishui-derived \
+  CODE_SIGNING_ALLOWED=NO \
+  build
+```
+
+## 真机安装说明
+
+1. 使用 Xcode 打开 `ShuiShuiInput.xcodeproj`。
+2. 分别在 `ShuiShuiInputApp` 与 `ShuiShuiKeyboard` 两个 Target 的 **Signing & Capabilities** 中选择你的 Apple Developer Team，并将 Bundle ID 与 App Group（`group.com.shuishui.input.shared`）同步改为你名下的唯一前缀（同时更新 `ShuiShuiAppGroup.suiteName`）。
+3. 编译安装到 iPhone 后，打开 **睡睡输入法** 主 App。首页显示「词库就绪」后，前往 **系统设置 → 通用 → 键盘 → 添加新键盘 → 睡睡输入法** 启用。

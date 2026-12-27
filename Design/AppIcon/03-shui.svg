@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>睡字印记</title>
+  <rect width="1024" height="1024" fill="#FF511C"/>
+  <g fill="none" stroke="#FFF9E9" stroke-width="76" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="156" y="250" width="194" height="498" rx="62"/>
+    <path d="M160 415H346 M160 581H346" stroke-width="66"/>
+    <path d="M817 171Q693 204 482 207 M659 203V837 M471 354H842 M440 505H879 M471 659H842"/>
+    <path d="M522 354V659 M797 354V659" stroke-width="68"/>
+    <path d="M456 793V807Q456 836 486 836H832Q862 836 862 807V793" stroke-width="84"/>
+  </g>
+</svg>

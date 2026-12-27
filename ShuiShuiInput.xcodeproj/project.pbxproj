@@ -1,0 +1,467 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 60;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		02C4DE1C2BFA5531C8D06FE3 /* ShuiShuiRimeEngine in Frameworks */ = {isa = PBXBuildFile; productRef = B55A3EA698024F538DAC90A2 /* ShuiShuiRimeEngine */; };
+		0EB361DD497C57934D2B85DC /* ShuiShuiLogic in Frameworks */ = {isa = PBXBuildFile; productRef = 81CA1F150E5EC319A1EC5BEF /* ShuiShuiLogic */; };
+		2117F36BCE13944130FFF94C /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 047536EB1C68944A18D7EBEE /* SettingsView.swift */; };
+		22F65AA1F4C87149DBDDBA00 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD69F726934A4C781EF3B4E2 /* KeyboardViewController.swift */; };
+		453FEEF487545C0C4F948CE5 /* ShuiShuiInputApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E0992B86E05851E68B809F0 /* ShuiShuiInputApp.swift */; };
+		6BFF39293031AD724AC3234A /* ShuiShuiKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 13E073E5F8685B1BC8066191 /* ShuiShuiKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		9788771FDE0B36848F8AC443 /* RimeData in Resources */ = {isa = PBXBuildFile; fileRef = C2C10F8D07CE7F028A3F866B /* RimeData */; };
+		583388F32634BA54C690E06A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CC37CAA6343FD5353CFC8556 /* Assets.xcassets */; };
+		C0C20A9B2CB7A5EBE90309C2 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E69328ACA392FB83404A3D37 /* ContentView.swift */; };
+		DC0C8C9107982F44F3EDB597 /* ShuiShuiKeyboardUI in Frameworks */ = {isa = PBXBuildFile; productRef = 291963E23C03137FA569798F /* ShuiShuiKeyboardUI */; };
+		FB8F5574D40C77AE6C93E4B5 /* ShuiShuiRimeEngine in Frameworks */ = {isa = PBXBuildFile; productRef = 3731C460D08250476E0EBB72 /* ShuiShuiRimeEngine */; };
+		FC259D6C015B380C9C9DDFAD /* ShuiShuiLogic in Frameworks */ = {isa = PBXBuildFile; productRef = A60CB038FFB46EB48C55BEA9 /* ShuiShuiLogic */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		0B83455F681DCE4633BEA906 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 626AD79A7527B4BFDCCB5A04 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 55E94CD89D86C945E2492F2A;
+			remoteInfo = ShuiShuiKeyboard;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		2D332EF0958C6D7E93523CCB /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				6BFF39293031AD724AC3234A /* ShuiShuiKeyboard.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		047536EB1C68944A18D7EBEE /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		CC37CAA6343FD5353CFC8556 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		0C5BEF395F4E714C3CC02396 /* ShuiShuiInputApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ShuiShuiInputApp.entitlements; sourceTree = "<group>"; };
+		13E073E5F8685B1BC8066191 /* ShuiShuiKeyboard.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShuiShuiKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		14F2E1310468FC6160CA64FF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		4CB972E251C3552E70F447B3 /* ShuiShuiInputApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ShuiShuiInputApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		884DA3EC467CFFC8F20D15EF /* ShuiShuiKeyboard.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ShuiShuiKeyboard.entitlements; sourceTree = "<group>"; };
+		9E0992B86E05851E68B809F0 /* ShuiShuiInputApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShuiShuiInputApp.swift; sourceTree = "<group>"; };
+		C2C10F8D07CE7F028A3F866B /* RimeData */ = {isa = PBXFileReference; lastKnownFileType = folder; path = RimeData; sourceTree = "<group>"; };
+		CD69F726934A4C781EF3B4E2 /* KeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardViewController.swift; sourceTree = "<group>"; };
+		D5644300FBDFDAC4364127BA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		E69328ACA392FB83404A3D37 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		255399EFC196D5171ABE71F0 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FC259D6C015B380C9C9DDFAD /* ShuiShuiLogic in Frameworks */,
+				FB8F5574D40C77AE6C93E4B5 /* ShuiShuiRimeEngine in Frameworks */,
+				DC0C8C9107982F44F3EDB597 /* ShuiShuiKeyboardUI in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F7F00D7270A29A25A8765B57 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0EB361DD497C57934D2B85DC /* ShuiShuiLogic in Frameworks */,
+				02C4DE1C2BFA5531C8D06FE3 /* ShuiShuiRimeEngine in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		02E74CC28272506808DC70B8 /* ShuiShuiInputApp */ = {
+			isa = PBXGroup;
+			children = (
+				9E0992B86E05851E68B809F0 /* ShuiShuiInputApp.swift */,
+				E69328ACA392FB83404A3D37 /* ContentView.swift */,
+				047536EB1C68944A18D7EBEE /* SettingsView.swift */,
+				CC37CAA6343FD5353CFC8556 /* Assets.xcassets */,
+				D5644300FBDFDAC4364127BA /* Info.plist */,
+				0C5BEF395F4E714C3CC02396 /* ShuiShuiInputApp.entitlements */,
+			);
+			path = ShuiShuiInputApp;
+			sourceTree = "<group>";
+		};
+		17DFD8F50E414F14B59A11DD = {
+			isa = PBXGroup;
+			children = (
+				02E74CC28272506808DC70B8 /* ShuiShuiInputApp */,
+				D3FA90F50D6C480A4BB85EF7 /* ShuiShuiKeyboard */,
+				6B0D97FCCC2933BFE90D410F /* Resources */,
+				7B2CC2BAA8538E864F9FBF87 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		6B0D97FCCC2933BFE90D410F /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				C2C10F8D07CE7F028A3F866B /* RimeData */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		7B2CC2BAA8538E864F9FBF87 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				4CB972E251C3552E70F447B3 /* ShuiShuiInputApp.app */,
+				13E073E5F8685B1BC8066191 /* ShuiShuiKeyboard.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		D3FA90F50D6C480A4BB85EF7 /* ShuiShuiKeyboard */ = {
+			isa = PBXGroup;
+			children = (
+				CD69F726934A4C781EF3B4E2 /* KeyboardViewController.swift */,
+				14F2E1310468FC6160CA64FF /* Info.plist */,
+				884DA3EC467CFFC8F20D15EF /* ShuiShuiKeyboard.entitlements */,
+			);
+			path = ShuiShuiKeyboard;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		55E94CD89D86C945E2492F2A /* ShuiShuiKeyboard */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C1F75EB497591B4AFFB40A6E /* Build configuration list for PBXNativeTarget "ShuiShuiKeyboard" */;
+			buildPhases = (
+				92174612252541045F3D9976 /* Sources */,
+				255399EFC196D5171ABE71F0 /* Frameworks */,
+				D0DB1AAA45C0707841A36527 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ShuiShuiKeyboard;
+			packageProductDependencies = (
+				A60CB038FFB46EB48C55BEA9 /* ShuiShuiLogic */,
+				3731C460D08250476E0EBB72 /* ShuiShuiRimeEngine */,
+				291963E23C03137FA569798F /* ShuiShuiKeyboardUI */,
+			);
+			productName = ShuiShuiKeyboard;
+			productReference = 13E073E5F8685B1BC8066191 /* ShuiShuiKeyboard.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		DAC2DE3A8A092D7610E8C4CF /* ShuiShuiInputApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C84859D9E402ED288286D3D9 /* Build configuration list for PBXNativeTarget "ShuiShuiInputApp" */;
+			buildPhases = (
+				0AF8937102D8F6D84AF639E6 /* Sources */,
+				F7F00D7270A29A25A8765B57 /* Frameworks */,
+				089AB4A2FDEBCABA7C92BC7A /* Resources */,
+				2D332EF0958C6D7E93523CCB /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				7844A21CAFB88CF229811284 /* PBXTargetDependency */,
+			);
+			name = ShuiShuiInputApp;
+			packageProductDependencies = (
+				81CA1F150E5EC319A1EC5BEF /* ShuiShuiLogic */,
+				B55A3EA698024F538DAC90A2 /* ShuiShuiRimeEngine */,
+			);
+			productName = ShuiShuiInputApp;
+			productReference = 4CB972E251C3552E70F447B3 /* ShuiShuiInputApp.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		626AD79A7527B4BFDCCB5A04 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = 5FABC10C5113AA60E45DF5BE /* Build configuration list for PBXProject "ShuiShuiInput" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = zh_CN;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				zh_CN,
+				en,
+				"zh-Hans",
+				Base,
+			);
+			mainGroup = 17DFD8F50E414F14B59A11DD;
+			packageReferences = (
+				94B91469A323210C6C95F738 /* XCLocalSwiftPackageReference "Packages/ShuiShuiLogic" */,
+				3B3B8D053F93E9C12197D82C /* XCLocalSwiftPackageReference "Packages/ShuiShuiKit" */,
+			);
+			productRefGroup = 7B2CC2BAA8538E864F9FBF87 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				DAC2DE3A8A092D7610E8C4CF /* ShuiShuiInputApp */,
+				55E94CD89D86C945E2492F2A /* ShuiShuiKeyboard */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		089AB4A2FDEBCABA7C92BC7A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9788771FDE0B36848F8AC443 /* RimeData in Resources */,
+				583388F32634BA54C690E06A /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D0DB1AAA45C0707841A36527 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		0AF8937102D8F6D84AF639E6 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				453FEEF487545C0C4F948CE5 /* ShuiShuiInputApp.swift in Sources */,
+				C0C20A9B2CB7A5EBE90309C2 /* ContentView.swift in Sources */,
+				2117F36BCE13944130FFF94C /* SettingsView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		92174612252541045F3D9976 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				22F65AA1F4C87149DBDDBA00 /* KeyboardViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		7844A21CAFB88CF229811284 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 55E94CD89D86C945E2492F2A /* ShuiShuiKeyboard */;
+			targetProxy = 0B83455F681DCE4633BEA906 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		6097CBE79003F6051A0A4B33 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ShuiShuiKeyboard/ShuiShuiKeyboard.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = W78UHGSHH2;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShuiShuiKeyboard/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				OTHER_LDFLAGS = "-lc++";
+				PRODUCT_BUNDLE_IDENTIFIER = com.shuishui.input.keyboard;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		62420E9473334636349BD871 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		6BE1C6696CFB51993CAD65B0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ShuiShuiKeyboard/ShuiShuiKeyboard.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = W78UHGSHH2;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShuiShuiKeyboard/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				OTHER_LDFLAGS = "-lc++";
+				PRODUCT_BUNDLE_IDENTIFIER = com.shuishui.input.keyboard;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		71A179913EB49469BB662E9D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = ShuiShuiInputApp/ShuiShuiInputApp.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = W78UHGSHH2;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShuiShuiInputApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				OTHER_LDFLAGS = "-lc++";
+				PRODUCT_BUNDLE_IDENTIFIER = com.shuishui.input;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		982167521350F0B7AA9C41B4 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		D77B9F4960E4EC0ABB4F03D3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = ShuiShuiInputApp/ShuiShuiInputApp.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = W78UHGSHH2;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShuiShuiInputApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				OTHER_LDFLAGS = "-lc++";
+				PRODUCT_BUNDLE_IDENTIFIER = com.shuishui.input;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5FABC10C5113AA60E45DF5BE /* Build configuration list for PBXProject "ShuiShuiInput" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				982167521350F0B7AA9C41B4 /* Debug */,
+				62420E9473334636349BD871 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C1F75EB497591B4AFFB40A6E /* Build configuration list for PBXNativeTarget "ShuiShuiKeyboard" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6BE1C6696CFB51993CAD65B0 /* Debug */,
+				6097CBE79003F6051A0A4B33 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C84859D9E402ED288286D3D9 /* Build configuration list for PBXNativeTarget "ShuiShuiInputApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				71A179913EB49469BB662E9D /* Debug */,
+				D77B9F4960E4EC0ABB4F03D3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		3B3B8D053F93E9C12197D82C /* XCLocalSwiftPackageReference "Packages/ShuiShuiKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/ShuiShuiKit;
+		};
+		94B91469A323210C6C95F738 /* XCLocalSwiftPackageReference "Packages/ShuiShuiLogic" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/ShuiShuiLogic;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		291963E23C03137FA569798F /* ShuiShuiKeyboardUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 3B3B8D053F93E9C12197D82C /* XCLocalSwiftPackageReference "Packages/ShuiShuiKit" */;
+			productName = ShuiShuiKeyboardUI;
+		};
+		3731C460D08250476E0EBB72 /* ShuiShuiRimeEngine */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 3B3B8D053F93E9C12197D82C /* XCLocalSwiftPackageReference "Packages/ShuiShuiKit" */;
+			productName = ShuiShuiRimeEngine;
+		};
+		81CA1F150E5EC319A1EC5BEF /* ShuiShuiLogic */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 94B91469A323210C6C95F738 /* XCLocalSwiftPackageReference "Packages/ShuiShuiLogic" */;
+			productName = ShuiShuiLogic;
+		};
+		A60CB038FFB46EB48C55BEA9 /* ShuiShuiLogic */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 94B91469A323210C6C95F738 /* XCLocalSwiftPackageReference "Packages/ShuiShuiLogic" */;
+			productName = ShuiShuiLogic;
+		};
+		B55A3EA698024F538DAC90A2 /* ShuiShuiRimeEngine */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 3B3B8D053F93E9C12197D82C /* XCLocalSwiftPackageReference "Packages/ShuiShuiKit" */;
+			productName = ShuiShuiRimeEngine;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 626AD79A7527B4BFDCCB5A04 /* Project object */;
+}
