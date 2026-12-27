@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Network
+import OSLog
 import Security
 
 // Out-of-band pairing: a random 128-bit secret displayed on the Mac, never a short numeric PIN.
@@ -62,6 +63,19 @@ enum ClipPacket: Codable {
 
 // All NW objects deliver callbacks to the main queue.
 final class LocalLink {
+  private static let log = Logger(subsystem: "com.shuishui.input.clipboard", category: "LocalLink")
+  private static func diag(_ msg: String) {
+    log.notice("\(msg, privacy: .public)")
+  }
+  private static func permissionMessage(for path: NWPath?) -> String? {
+    guard let path, path.status == .unsatisfied else { return nil }
+    switch path.unsatisfiedReason {
+    case .wifiDenied: return "请允许使用无线局域网"
+    case .localNetworkDenied: return "请检查本地网络权限"
+    default: return nil
+    }
+  }
+  private static let policyDeniedCode: Int32 = -65570
   private let service = "_shuisync._tcp"
   private var listener: NWListener?
   private var browser: NWBrowser?
@@ -76,6 +90,13 @@ final class LocalLink {
   private var instance: String {
     "Shui-" + SHA256.hash(data: secret).prefix(8).map { String(format: "%02x", $0) }.joined()
   }
+  private static func isLocalNetworkDenied(_ error: NWError) -> Bool {
+    switch error {
+    case .dns(let code): return code == policyDeniedCode
+    case .posix(.EPERM), .posix(.EACCES): return true
+    default: return false
+    }
+  }
   static func parameters(key: Data) -> NWParameters {
     let tls = NWProtocolTLS.Options()
     let opts = tls.securityProtocolOptions
@@ -84,49 +105,85 @@ final class LocalLink {
       opts, key.withUnsafeBytes { DispatchData(bytes: $0) } as dispatch_data_t,
       identity.withUnsafeBytes { DispatchData(bytes: $0) } as dispatch_data_t)
     sec_protocol_options_set_min_tls_protocol_version(opts, .TLSv12)
+    sec_protocol_options_set_max_tls_protocol_version(opts, .TLSv12)
     sec_protocol_options_append_tls_ciphersuite(
       opts, tls_ciphersuite_t(rawValue: UInt16(TLS_PSK_WITH_AES_128_GCM_SHA256))!)
     // Reject certificate-based fallback. Only the paired PSK authenticates a peer.
     sec_protocol_options_set_verify_block(opts, { _, _, finish in finish(false) }, .main)
-    return NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+    let params = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+    params.includePeerToPeer = true
+    return params
   }
   func start(_ key: Data) {
     guard !running, key.count == 16 else { return }
     secret = key
     running = true
+    let expected = instance
     #if os(macOS)
       do {
         let serviceListener = try NWListener(using: Self.parameters(key: key))
         listener = serviceListener
-        serviceListener.service = .init(name: instance, type: service)
+        serviceListener.service = .init(name: expected, type: service)
         serviceListener.newConnectionHandler = { [weak self] connection in
           guard let self, self.running, self.peers.count < 4 else {
             connection.cancel()
             return
           }
+          Self.diag("Incoming peer connection: \(String(describing: connection.endpoint))")
           self.open(connection)
         }
         serviceListener.stateUpdateHandler = { [weak self, weak serviceListener] state in
           guard let self, self.listener === serviceListener else { return }
-          if case .failed = state {
+          switch state {
+          case .ready:
+            let port = serviceListener?.port?.rawValue ?? 0
+            Self.diag("Listener ready name=\(expected) port=\(port)")
+          case .waiting(let error):
+            Self.diag("Listener waiting: \(String(describing: error))")
+            if Self.isLocalNetworkDenied(error) {
+              self.status?("请检查本地网络权限")
+            }
+          case .failed(let error):
+            Self.diag("Listener failed: \(String(describing: error))")
             self.stop()
-            self.status?("局域网服务不可用")
+            self.status?(Self.isLocalNetworkDenied(error) ? "请检查本地网络权限" : "局域网服务不可用")
+          default: break
           }
         }
         serviceListener.start(queue: .main)
       } catch {
+        Self.diag("Listener init failed: \(String(describing: error))")
         stop()
         status?("无法启动直连")
       }
     #else
-      let scanner = NWBrowser(for: .bonjour(type: service, domain: nil), using: .tcp)
+      let browseParams = NWParameters.tcp
+      browseParams.includePeerToPeer = true
+      let scanner = NWBrowser(for: .bonjour(type: service, domain: nil), using: browseParams)
       browser = scanner
-      scanner.browseResultsChangedHandler = { [weak self] results, _ in self?.connect(results) }
+      scanner.browseResultsChangedHandler = { [weak self] results, _ in
+        let names = results.map { String(describing: $0.endpoint) }.joined(separator: ", ")
+        Self.diag("Browse results count=\(results.count) expecting=\(expected) endpoints=[\(names)]")
+        self?.connect(results)
+      }
       scanner.stateUpdateHandler = { [weak self, weak scanner] state in
         guard let self, self.browser === scanner else { return }
-        if case .failed = state {
+        switch state {
+        case .ready:
+          Self.diag("Browser ready expecting=\(expected)")
+          if !self.connected && self.peers.isEmpty {
+            self.status?("等待配对设备上线")
+          }
+        case .waiting(let error):
+          Self.diag("Browser waiting: \(String(describing: error))")
+          if Self.isLocalNetworkDenied(error) {
+            self.status?("请检查本地网络权限")
+          }
+        case .failed(let error):
+          Self.diag("Browser failed: \(String(describing: error))")
           self.stop()
           self.status?("请检查本地网络权限")
+        default: break
         }
       }
       scanner.start(queue: .main)
@@ -136,6 +193,8 @@ final class LocalLink {
     guard running, peers.isEmpty else { return }
     for result in results {
       if case .service(let name, _, _, _) = result.endpoint, name == instance {
+        Self.diag("Matched peer service \(name), opening TLS-PSK connection")
+        if !connected { status?("正在连接配对设备…") }
         open(NWConnection(to: result.endpoint, using: Self.parameters(key: secret)))
         return
       }
@@ -155,19 +214,49 @@ final class LocalLink {
   func open(_ c: NWConnection) {
     let id = ObjectIdentifier(c)
     peers[id] = c
+    c.pathUpdateHandler = { [weak self] path in
+      Self.diag("Peer path status=\(String(describing: path.status)) reason=\(String(describing: path.unsatisfiedReason)) iface=\(path.availableInterfaces.map(\.name).joined(separator: ","))")
+      if let self, !self.connected, let hint = Self.permissionMessage(for: path) {
+        self.status?(hint)
+      }
+    }
     c.stateUpdateHandler = { [weak self, weak c] state in
       guard let self, let c, self.peers[id] != nil else { return }
       switch state {
       case .ready:
+        Self.diag("Peer connection ready")
         self.ready.insert(id)
         self.status?("已加密直连")
         self.receive(c)
         self.onConnect?()
-      case .cancelled, .failed:
+      case .waiting(let error):
+        Self.diag("Peer connection waiting: \(String(describing: error))")
+        if !self.connected {
+          if let hint = Self.permissionMessage(for: c.currentPath) {
+            self.status?(hint)
+          } else if Self.isLocalNetworkDenied(error) {
+            self.status?("请检查本地网络权限")
+          }
+        }
+      case .failed(let error):
+        Self.diag("Peer connection failed: \(String(describing: error))")
+        let hint = Self.permissionMessage(for: c.currentPath)
+          ?? (Self.isLocalNetworkDenied(error) ? "请检查本地网络权限" : nil)
         c.cancel()
         self.peers[id] = nil
         self.ready.remove(id)
-        if !self.connected { self.status?("等待配对设备上线") }
+        if !self.connected {
+          self.status?(hint ?? "等待配对设备上线")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+          if let self, let browser = self.browser { self.connect(browser.browseResults) }
+        }
+      case .cancelled:
+        Self.diag("Peer connection cancelled")
+        let hint = Self.permissionMessage(for: c.currentPath)
+        self.peers[id] = nil
+        self.ready.remove(id)
+        if !self.connected { self.status?(hint ?? "等待配对设备上线") }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
           if let self, let browser = self.browser { self.connect(browser.browseResults) }
         }

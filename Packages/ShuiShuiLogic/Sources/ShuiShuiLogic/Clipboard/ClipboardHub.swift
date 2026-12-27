@@ -123,6 +123,25 @@ import UniformTypeIdentifiers
     restart()
     return PairingKey.format(data)
   }
+  #if os(macOS)
+    func copyPairingCode(_ code: String) -> Bool {
+      guard PairingKey.isFormattedCode(code) else { return false }
+      let item = NSPasteboardItem()
+      guard item.setString(code, forType: .string),
+        item.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
+      else { return false }
+      board.clearContents()
+      guard board.writeObjects([item]) else { return false }
+      remember(board.changeCount)
+      return true
+    }
+  #endif
+
+  public func pairScannedCode(_ payload: String) -> Bool {
+    guard !paired, let code = PairingKey.scannedCode(payload) else { return false }
+    return pair(code)
+  }
+
   public func pair(_ input: String) -> Bool {
     guard let key = PairingKey.parse(input), PairingKey.save(key) else {
       message = "请检查配对码或钥匙串权限"
@@ -131,6 +150,7 @@ import UniformTypeIdentifiers
     defaults.set(Date().timeIntervalSince1970, forKey: "clips.pairStart")
     defaults.set(true, forKey: "clips.paired")
     restart()
+    message = enabled ? "已保存配对，正在连接 Mac" : "已保存配对，开启自动收录后连接"
     return true
   }
   public func forget() {
@@ -138,6 +158,7 @@ import UniformTypeIdentifiers
       message = "无法移除配对"
       return
     }
+    message = ""
     defaults.set(false, forKey: "clips.paired")
     restart()
   }
@@ -403,6 +424,8 @@ import UniformTypeIdentifiers
       message = "内容过大，已跳过"
       return
     }
+    // Universal Clipboard may forward plain text without the Mac concealment marker.
+    if let text, PairingKey.isFormattedCode(text) || PairingKey.scannedCode(text) != nil { return }
     let item = Clip(source: store.device, text: text, bytes: data)
     guard store.recent()?.digest != item.digest else { return }
     if item.image && !store.writeImage(item, data: data) {

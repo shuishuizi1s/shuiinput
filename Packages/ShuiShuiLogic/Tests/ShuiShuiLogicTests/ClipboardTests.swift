@@ -5,6 +5,7 @@ import XCTest
 
 #if os(macOS)
   import AppKit
+  import Vision
 #endif
 
 final class ClipboardTests: XCTestCase {
@@ -61,6 +62,54 @@ final class ClipboardTests: XCTestCase {
     XCTAssertNil(PairingKey.parse("123456"))
   }
   #if os(macOS)
+    func testPairingQRRoundTrip() throws {
+      let code = PairingKey.format(try XCTUnwrap(PairingKey.make()))
+      let image = try XCTUnwrap(PairingKey.qrImage(code))
+      let padded = try XCTUnwrap(
+        CGContext(
+          data: nil, width: image.width + 48, height: image.height + 48,
+          bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+      padded.setFillColor(CGColor(gray: 1, alpha: 1))
+      padded.fill(CGRect(x: 0, y: 0, width: padded.width, height: padded.height))
+      padded.draw(image, in: CGRect(x: 24, y: 24, width: image.width, height: image.height))
+      let request = VNDetectBarcodesRequest()
+      request.symbologies = [.qr]
+      try VNImageRequestHandler(cgImage: XCTUnwrap(padded.makeImage())).perform([request])
+      let payload = try XCTUnwrap(request.results?.first?.payloadStringValue)
+      XCTAssertTrue(PairingKey.scannedCode(payload) == code)
+      XCTAssertNil(PairingKey.scannedCode(code))
+      XCTAssertNil(PairingKey.scannedCode("SHUISHUI:PAIR:2:" + code))
+      XCTAssertNil(PairingKey.scannedCode(payload + "x"))
+      XCTAssertNil(PairingKey.qrImage("123456"))
+    }
+
+    @MainActor func testPairingCopyExcludedFromHistory() throws {
+      let board = NSPasteboard.withUniqueName()
+      let prefs = UserDefaults(suiteName: suite)!
+      prefs.set(true, forKey: "clips.active")
+      let hub = ClipboardHub(board: board, root: temp, prefs: prefs, transport: LocalLink())
+      defer {
+        hub.stop()
+        board.releaseGlobally()
+      }
+      hub.start()
+      let code = PairingKey.format(try XCTUnwrap(PairingKey.make()))
+      XCTAssertTrue(hub.copyPairingCode(code))
+      XCTAssertTrue(board.string(forType: .string) == code)
+      XCTAssertTrue(board.types?.contains(.init("org.nspasteboard.ConcealedType")) == true)
+      hub.capture()
+      hub.capture(manual: true)
+      XCTAssertTrue(hub.items.isEmpty)
+      board.clearContents()
+      board.setString(code, forType: .string)
+      hub.capture()
+      XCTAssertTrue(hub.items.isEmpty)
+      board.clearContents()
+      board.setString("123456", forType: .string)
+      hub.capture()
+      XCTAssertEqual(hub.items.first?.text, "123456")
+    }
     @MainActor func testManualCaptureWhilePaused() {
       let board = NSPasteboard.withUniqueName()
       let hub = ClipboardHub(

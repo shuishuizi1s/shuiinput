@@ -39,6 +39,9 @@ import SwiftUI
           rootView: HistoryView().frame(minWidth: 425, minHeight: 510)))
       win.title = "睡睡剪贴板"
       win.styleMask = [.titled, .resizable, .closable, .miniaturizable]
+      win.titlebarAppearsTransparent = true
+      win.isOpaque = false
+      win.backgroundColor = .clear
       win.setContentSize(.init(width: 490, height: 630))
       win.isReleasedWhenClosed = false
       win.center()

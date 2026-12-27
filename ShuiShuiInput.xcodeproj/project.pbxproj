@@ -10,6 +10,7 @@
 		02C4DE1C2BFA5531C8D06FE3 /* ShuiShuiRimeEngine in Frameworks */ = {isa = PBXBuildFile; productRef = B55A3EA698024F538DAC90A2 /* ShuiShuiRimeEngine */; };
 		0EB361DD497C57934D2B85DC /* ShuiShuiLogic in Frameworks */ = {isa = PBXBuildFile; productRef = 81CA1F150E5EC319A1EC5BEF /* ShuiShuiLogic */; };
 		2117F36BCE13944130FFF94C /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 047536EB1C68944A18D7EBEE /* SettingsView.swift */; };
+		12FAE79202B24882872FE718 /* PairingScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ABDE288602A4A65834635D1 /* PairingScanner.swift */; };
 		22F65AA1F4C87149DBDDBA00 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD69F726934A4C781EF3B4E2 /* KeyboardViewController.swift */; };
 		453FEEF487545C0C4F948CE5 /* ShuiShuiInputApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E0992B86E05851E68B809F0 /* ShuiShuiInputApp.swift */; };
 		6BFF39293031AD724AC3234A /* ShuiShuiKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 13E073E5F8685B1BC8066191 /* ShuiShuiKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -47,6 +48,7 @@
 
 /* Begin PBXFileReference section */
 		047536EB1C68944A18D7EBEE /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		5ABDE288602A4A65834635D1 /* PairingScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingScanner.swift; sourceTree = "<group>"; };
 		CC37CAA6343FD5353CFC8556 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		0C5BEF395F4E714C3CC02396 /* ShuiShuiInputApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ShuiShuiInputApp.entitlements; sourceTree = "<group>"; };
 		13E073E5F8685B1BC8066191 /* ShuiShuiKeyboard.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShuiShuiKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -89,6 +91,7 @@
 				9E0992B86E05851E68B809F0 /* ShuiShuiInputApp.swift */,
 				E69328ACA392FB83404A3D37 /* ContentView.swift */,
 				047536EB1C68944A18D7EBEE /* SettingsView.swift */,
+				5ABDE288602A4A65834635D1 /* PairingScanner.swift */,
 				CC37CAA6343FD5353CFC8556 /* Assets.xcassets */,
 				D5644300FBDFDAC4364127BA /* Info.plist */,
 				0C5BEF395F4E714C3CC02396 /* ShuiShuiInputApp.entitlements */,
@@ -243,6 +246,7 @@
 				453FEEF487545C0C4F948CE5 /* ShuiShuiInputApp.swift in Sources */,
 				C0C20A9B2CB7A5EBE90309C2 /* ContentView.swift in Sources */,
 				2117F36BCE13944130FFF94C /* SettingsView.swift in Sources */,
+				12FAE79202B24882872FE718 /* PairingScanner.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -50,6 +50,19 @@ public final class PreferencesStore {
         self.defaults = defaults
     }
 
+    #if os(macOS)
+    /// Registration supplies fallbacks only. Saved preferences always take precedence.
+    public static func macInputMethod() -> PreferencesStore {
+        let defaults = UserDefaults.standard
+        defaults.register(defaults: [
+            predictionKey: PredictionMode.off.rawValue,
+            Key.pinyinAutocorrection: CorrectionStrength.off.rawValue,
+            Key.englishAutocorrection: CorrectionStrength.off.rawValue,
+        ])
+        return PreferencesStore(defaults: defaults)
+    }
+    #endif
+
     public var predictionMode: PredictionMode {
         get { PredictionMode(rawValue: defaults.string(forKey: Self.predictionKey) ?? "") ?? .local }
         set { defaults.set(newValue.rawValue, forKey: Self.predictionKey) }

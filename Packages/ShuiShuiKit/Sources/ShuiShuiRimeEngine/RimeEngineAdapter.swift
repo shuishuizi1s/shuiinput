@@ -97,6 +97,20 @@ public final class RimeEngineAdapter: InputEngineProtocol {
         return mapSnapshot(snap)
     }
 
+    #if os(macOS)
+    /// Set the code directly so Rime builds a real candidate list without the
+    /// speller's fourth-key auto-selection. Normal selection still learns in Rime.
+    public func holdWubiCode(_ code: String) -> CompositionState? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard bridge.isStarted, bridge.currentSchemaID == InputMode.wubi86.rimeSchemaID,
+              code.utf8.count == 4, code.utf8.allSatisfy({ (97...121).contains($0) }),
+              let snapshot = bridge.replaceInput(code, candidateLimit: Self.defaultPageLimit)
+        else { return nil }
+        return mapSnapshot(snapshot)
+    }
+    #endif
+
     public func replaceComposition(with asciiString: String) -> CompositionState {
         startIfNeeded()
         lock.lock()

@@ -61,4 +61,5 @@ fi
 codesign --force -s "$identity" "${extra[@]}" "$out/ShuiShuiClipboard.app"
 for bundle in "$out"/*.app; do codesign --verify --strict --deep "$bundle"; done
 SS_TEST_ROOT=$(mktemp -d "$cache/fixtures-XXXXXX") "$ime/MacOS/ShuiShuiMac" --test-engine
+if [[ "${SS_TEST_MENU:-0}" == 1 ]]; then Scripts/test_mac_menu.sh "$bin"; fi
 echo "$out"

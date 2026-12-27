@@ -8,7 +8,7 @@ for ime in [True, False]:
     title = '睡睡输入法' if ime else '睡睡剪贴板'
     p = dict(CFBundleName=title, CFBundleDisplayName=title, CFBundleExecutable=name,
              CFBundleIdentifier=identifier, CFBundlePackageType='APPL', LSUIElement=True,
-             CFBundleIconFile='AppIcon', CFBundleVersion='2' if ime else '1', CFBundleShortVersionString='1.0.1' if ime else '1.0.0', LSMinimumSystemVersion='14.0',
+             CFBundleIconFile='AppIcon', CFBundleVersion='6' if ime else '2', CFBundleShortVersionString='1.0.6' if ime else '1.0.5', LSMinimumSystemVersion='14.0',
              NSPrincipalClass='NSApplication', CFBundleDevelopmentRegion='zh-Hans')
     if ime:
         key = identifier + '.Hans'

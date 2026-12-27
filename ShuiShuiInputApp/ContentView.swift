@@ -162,7 +162,7 @@ struct ContentView: View {
                     Label("键盘", systemImage: "keyboard")
                 }
 
-            HistoryView()
+            HistoryView { PairingScanner() }
                 .tabItem { Label("剪贴板", systemImage: "clipboard") }
 
             SettingsView(vm: vm)

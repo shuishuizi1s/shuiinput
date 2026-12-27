@@ -114,7 +114,7 @@ struct SettingsView: View {
                 }
 
                 Section("本地数据") {
-                    NavigationLink("剪贴板与设备同步") { HistoryView() }
+                    NavigationLink("剪贴板与设备同步") { HistoryView { PairingScanner() } }
                     Button("重置自造词库", role: .destructive) {
                         showResetConfirm = true
                     }
