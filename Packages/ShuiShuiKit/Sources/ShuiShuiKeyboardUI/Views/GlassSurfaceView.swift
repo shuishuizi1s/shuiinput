@@ -233,7 +233,8 @@ public final class GlassButton: UIButton {
     private var customCornerRadius: CGFloat?
     private var gridEdges: SeamlessGridEdges = []
     private var onInstantTap: (() -> Void)?
-    private var handledCurrentTouchDown = false
+    private var lastImmediateBeginUptime: TimeInterval = -1
+    private var immediateRecognizer: ImmediateControlTapRecognizer?
 
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         bounds.inset(by: hitTestEdgeInsets).contains(point)
@@ -241,22 +242,23 @@ public final class GlassButton: UIButton {
 
     public func setInstantTapHandler(_ handler: @escaping () -> Void) {
         onInstantTap = handler
-        addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.handledCurrentTouchDown = true
-            self.onInstantTap?()
-        }, for: .touchDown)
-        addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            let alreadyHandled = self.handledCurrentTouchDown
-            self.handledCurrentTouchDown = false
-            if !alreadyHandled {
+        if immediateRecognizer == nil {
+            let recognizer = ImmediateControlTapRecognizer { [weak self] _ in
+                guard let self, self.isEnabled else { return }
+                self.lastImmediateBeginUptime = ProcessInfo.processInfo.systemUptime
+                self.isHighlighted = true
                 self.onInstantTap?()
+            } onEnd: { [weak self] in
+                self?.isHighlighted = false
             }
-        }, for: .touchUpInside)
+            addGestureRecognizer(recognizer)
+            immediateRecognizer = recognizer
+        }
         addAction(UIAction { [weak self] _ in
-            self?.handledCurrentTouchDown = false
-        }, for: [.touchUpOutside, .touchCancel])
+            guard let self else { return }
+            if ProcessInfo.processInfo.systemUptime - self.lastImmediateBeginUptime < 0.35 { return }
+            self.onInstantTap?()
+        }, for: .touchUpInside)
     }
 
     public override var isHighlighted: Bool {
@@ -326,5 +328,59 @@ public final class GlassButton: UIButton {
         let fg = (currentStyle == .accent) ? UIColor(currentTheme.accentText) : UIColor(currentTheme.primaryText)
         setTitleColor(fg, for: .normal)
         tintColor = fg
+    }
+}
+
+/// Bypasses iOS window-level edge-gesture delay for `UIControl` buttons positioned on keyboard edges.
+@MainActor
+final class ImmediateControlTapRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private let onBegin: (TimeInterval) -> Void
+    private let onEnd: () -> Void
+    private var activeTouchID: ObjectIdentifier?
+
+    init(onBegin: @escaping (TimeInterval) -> Void, onEnd: @escaping () -> Void) {
+        self.onBegin = onBegin
+        self.onEnd = onEnd
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        requiresExclusiveTouchType = false
+        delegate = self
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard activeTouchID == nil, let view, let touch = touches.first(where: { $0.view === view }) else { return }
+        activeTouchID = ObjectIdentifier(touch)
+        onBegin(touch.timestamp)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        guard let activeTouchID, touches.contains(where: { ObjectIdentifier($0) == activeTouchID }) else { return }
+        self.activeTouchID = nil
+        onEnd()
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        guard let activeTouchID, touches.contains(where: { ObjectIdentifier($0) == activeTouchID }) else { return }
+        self.activeTouchID = nil
+        onEnd()
+        state = .failed
+    }
+
+    override func reset() {
+        super.reset()
+        activeTouchID = nil
     }
 }

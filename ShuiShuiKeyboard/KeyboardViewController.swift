@@ -69,8 +69,13 @@ final class KeyboardViewController: UIInputViewController {
         rootKeyboardView.syncPreferencesAndTheme()
     }
 
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
+        [.left, .right, .bottom]
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
         // Warm up librime asynchronously after first frame paints to avoid main-thread stall / white screen.
         rootKeyboardView.activateEngineIfNeeded()
         ClipboardHub.shared.start(fullAccess: hasFullAccess)

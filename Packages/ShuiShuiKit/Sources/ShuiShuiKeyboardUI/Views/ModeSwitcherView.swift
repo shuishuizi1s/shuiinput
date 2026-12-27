@@ -20,6 +20,9 @@ final class ModeSwitcherView: UIView {
         for (mode, button) in zip(InputMode.allCases, modes) {
             button.setTitle(mode.shortTitle, for: .normal)
             button.accessibilityLabel = mode.displayName
+            button.addGestureRecognizer(ImmediateControlTapRecognizer { [weak self] _ in
+                self?.delegate?.topBarDidSelectMode(mode)
+            } onEnd: {})
             button.addAction(UIAction { [weak self] _ in
                 self?.delegate?.topBarDidSelectMode(mode)
             }, for: .touchDown)

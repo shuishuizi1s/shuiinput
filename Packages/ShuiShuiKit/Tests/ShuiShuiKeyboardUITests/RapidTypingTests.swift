@@ -489,4 +489,34 @@ final class RapidTypingTests: XCTestCase {
             XCTAssertFalse(root.hitTest(sliderRightEdge, with: nil) === root)
         }
     }
+
+    @MainActor
+    func testDrawerToggleKeyDoesNotDoubleFireWhenImmediateAndDelayedTouchesBothArrive() throws {
+        try withKeyboard(.t9) { keyboard, _, _ in
+            let root = try XCTUnwrap(keyboard.superview?.superview as? ShuiShuiKeyboardRootView)
+            root.frame = CGRect(x: 0, y: 0, width: 393, height: 264)
+            root.layoutIfNeeded()
+
+            for (keyID, expectedDrawerType) in [
+                ("t9.123", NumberPadDrawerView.self as UIView.Type),
+                ("t9.sym", SymbolDrawerView.self as UIView.Type),
+                ("t9.emoji", SymbolDrawerView.self as UIView.Type)
+            ] {
+                root.drawerDidClose()
+                root.layoutIfNeeded()
+                XCTAssertFalse(keyboard.isHidden)
+
+                let rect = try XCTUnwrap(keyboard.hitRects.first { $0.id == keyID })
+                let touch = KeyTap(at: CGPoint(x: rect.midX, y: rect.midY), on: keyboard)
+                // Simulate delayed UIView.touchesBegan arriving after the keyboard was already hidden.
+                keyboard.touchesBegan([touch], with: nil)
+                keyboard.touchesEnded([touch], with: nil)
+                root.layoutIfNeeded()
+
+                XCTAssertTrue(keyboard.isHidden, "Drawer should remain open for \(keyID)")
+                let visibleDrawer = root.subviews.flatMap(\.subviews).first { !$0.isHidden && $0.isKind(of: expectedDrawerType) }
+                XCTAssertNotNil(visibleDrawer, "Expected drawer for \(keyID)")
+            }
+        }
+    }
 }

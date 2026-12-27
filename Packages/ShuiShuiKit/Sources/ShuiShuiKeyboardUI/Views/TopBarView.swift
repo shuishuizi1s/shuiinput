@@ -522,7 +522,8 @@ private final class TopBarSquircleButton: UIControl {
     private var isActiveState: Bool = false
     private var cornerRadius: CGFloat = 10
     private var onInstantTap: (() -> Void)?
-    private var handledCurrentTouchDown = false
+    private var lastImmediateBeginUptime: TimeInterval = -1
+    private var immediateRecognizer: ImmediateControlTapRecognizer?
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         bounds.inset(by: hitTestEdgeInsets).contains(point)
@@ -530,22 +531,23 @@ private final class TopBarSquircleButton: UIControl {
 
     func setInstantTapHandler(_ handler: @escaping () -> Void) {
         onInstantTap = handler
-        addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.handledCurrentTouchDown = true
-            self.onInstantTap?()
-        }, for: .touchDown)
-        addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            let alreadyHandled = self.handledCurrentTouchDown
-            self.handledCurrentTouchDown = false
-            if !alreadyHandled {
+        if immediateRecognizer == nil {
+            let recognizer = ImmediateControlTapRecognizer { [weak self] _ in
+                guard let self, self.isEnabled else { return }
+                self.lastImmediateBeginUptime = ProcessInfo.processInfo.systemUptime
+                self.isHighlighted = true
                 self.onInstantTap?()
+            } onEnd: { [weak self] in
+                self?.isHighlighted = false
             }
-        }, for: .touchUpInside)
+            addGestureRecognizer(recognizer)
+            immediateRecognizer = recognizer
+        }
         addAction(UIAction { [weak self] _ in
-            self?.handledCurrentTouchDown = false
-        }, for: [.touchUpOutside, .touchCancel])
+            guard let self else { return }
+            if ProcessInfo.processInfo.systemUptime - self.lastImmediateBeginUptime < 0.35 { return }
+            self.onInstantTap?()
+        }, for: .touchUpInside)
     }
 
     private static let iconConfig = UIImage.SymbolConfiguration(pointSize: 14.5, weight: .medium)

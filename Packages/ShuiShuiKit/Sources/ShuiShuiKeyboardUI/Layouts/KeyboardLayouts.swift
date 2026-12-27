@@ -73,6 +73,7 @@ public class BaseTouchKeyboardView: UIView {
     }
 
     private var activeTouches: [ObjectIdentifier: KeyTouch] = [:]
+    private var immediateBeganTimestamps: [ObjectIdentifier: TimeInterval] = [:]
     private var pendingActions = OrderedTouchActions<Int, (keyID: String, event: TouchGestureEvent, touch: LetterTouch?)>()
     private var nextSequenceNumber = 0
     private var popupTouchID: ObjectIdentifier?
@@ -86,6 +87,8 @@ public class BaseTouchKeyboardView: UIView {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
         haptic.prepare()
+        let immediateRecognizer = BaseTouchImmediateRecognizer(owner: self)
+        addGestureRecognizer(immediateRecognizer)
     }
 
     @available(*, unavailable)
@@ -136,6 +139,47 @@ public class BaseTouchKeyboardView: UIView {
     }
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !isHidden else { return }
+        let unhandled = touches.filter { touch in
+            immediateBeganTimestamps[ObjectIdentifier(touch)] != touch.timestamp
+        }
+        guard !unhandled.isEmpty else { return }
+        processTouchesBegan(unhandled, with: event)
+    }
+
+    fileprivate func handleImmediateTouchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !isHidden else { return }
+        let owned = touches.filter { $0.view === self }
+        guard !owned.isEmpty else { return }
+        if immediateBeganTimestamps.count > 16 {
+            let cutoff = ProcessInfo.processInfo.systemUptime - 2.0
+            immediateBeganTimestamps = immediateBeganTimestamps.filter { $0.value >= cutoff }
+        }
+        for touch in owned {
+            immediateBeganTimestamps[ObjectIdentifier(touch)] = touch.timestamp
+        }
+        processTouchesBegan(owned, with: event)
+    }
+
+    fileprivate func handleImmediateTouchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let owned = touches.filter { activeTouches[ObjectIdentifier($0)] != nil }
+        guard !owned.isEmpty else { return }
+        processTouchesMoved(owned, with: event)
+    }
+
+    fileprivate func handleImmediateTouchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let owned = touches.filter { activeTouches[ObjectIdentifier($0)] != nil }
+        guard !owned.isEmpty else { return }
+        finishTouches(owned, cancelled: false)
+    }
+
+    fileprivate func handleImmediateTouchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let owned = touches.filter { activeTouches[ObjectIdentifier($0)] != nil }
+        guard !owned.isEmpty else { return }
+        finishTouches(owned, cancelled: true)
+    }
+
+    private func processTouchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches.sorted(by: { $0.timestamp < $1.timestamp }) {
             let touchID = ObjectIdentifier(touch)
             let point = touch.location(in: self)
@@ -216,6 +260,12 @@ public class BaseTouchKeyboardView: UIView {
     }
 
     public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let unhandled = touches.filter { immediateBeganTimestamps[ObjectIdentifier($0)] == nil }
+        guard !unhandled.isEmpty else { return }
+        processTouchesMoved(unhandled, with: event)
+    }
+
+    private func processTouchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             let touchID = ObjectIdentifier(touch)
             guard let press = activeTouches[touchID], !press.committedOnPress else { continue }
@@ -269,11 +319,29 @@ public class BaseTouchKeyboardView: UIView {
     }
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        finishTouches(touches, cancelled: false)
+        let unhandled = touches.filter { touch in
+            let id = ObjectIdentifier(touch)
+            if immediateBeganTimestamps[id] != nil {
+                immediateBeganTimestamps.removeValue(forKey: id)
+                return false
+            }
+            return true
+        }
+        guard !unhandled.isEmpty else { return }
+        finishTouches(unhandled, cancelled: false)
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        finishTouches(touches, cancelled: true)
+        let unhandled = touches.filter { touch in
+            let id = ObjectIdentifier(touch)
+            if immediateBeganTimestamps[id] != nil {
+                immediateBeganTimestamps.removeValue(forKey: id)
+                return false
+            }
+            return true
+        }
+        guard !unhandled.isEmpty else { return }
+        finishTouches(unhandled, cancelled: true)
     }
 
     private func finishTouches(_ touches: Set<UITouch>, cancelled: Bool) {
@@ -422,6 +490,63 @@ public class BaseTouchKeyboardView: UIView {
         }
         press.repeatTimer = timer
         RunLoop.main.add(timer, forMode: .common)
+    }
+}
+
+/// Receives touch events at T=0ms before iOS's window-level `_UISystemGestureGateGestureRecognizer`
+/// can delay or swallow idle edge/bottom-corner taps (e.g. Return, Delete, Shift, 123).
+@MainActor
+private final class BaseTouchImmediateRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private weak var owner: BaseTouchKeyboardView?
+    private var trackedTouches: Set<ObjectIdentifier> = []
+
+    init(owner: BaseTouchKeyboardView) {
+        self.owner = owner
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        requiresExclusiveTouchType = false
+        delegate = self
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        for touch in touches where touch.view === owner {
+            trackedTouches.insert(ObjectIdentifier(touch))
+        }
+        owner?.handleImmediateTouchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        owner?.handleImmediateTouchesMoved(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        for touch in touches { trackedTouches.remove(ObjectIdentifier(touch)) }
+        owner?.handleImmediateTouchesEnded(touches, with: event)
+        if trackedTouches.isEmpty { state = .failed }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        for touch in touches { trackedTouches.remove(ObjectIdentifier(touch)) }
+        owner?.handleImmediateTouchesCancelled(touches, with: event)
+        if trackedTouches.isEmpty { state = .failed }
+    }
+
+    override func reset() {
+        super.reset()
+        trackedTouches.removeAll(keepingCapacity: true)
     }
 }
 

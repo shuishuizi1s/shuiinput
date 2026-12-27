@@ -28,6 +28,7 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
     private let t9Session = T9PinyinSession()
     private let engineWarmupQueue = DispatchQueue(label: "com.shuishui.keyboard.rime.warmup", qos: .userInitiated)
     private var isWarmingUpEngine: Bool = false
+    private var pendingWarmupSchemaID: String?
 
     private let topBar = TopBarView()
     private let bodyContainer = UIView()
@@ -104,19 +105,28 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         if mode == .t9 {
             DispatchQueue.global(qos: .userInitiated).async { T9PinyinSession.prepareSentenceDecoder() }
         }
-        if engine.isReady {
-            if engine.activeSchemaID != schemaID {
-                _ = engine.selectSchema(schemaID)
-            }
+        if engine.isReady, engine.activeSchemaID == schemaID {
             return
         }
+        pendingWarmupSchemaID = schemaID
         guard !isWarmingUpEngine else { return }
+        drainPendingEngineWarmup()
+    }
+
+    private func drainPendingEngineWarmup() {
+        guard let schemaID = pendingWarmupSchemaID else {
+            isWarmingUpEngine = false
+            return
+        }
+        pendingWarmupSchemaID = nil
         isWarmingUpEngine = true
         let engine = self.engine
         engineWarmupQueue.async { [weak self] in
-            _ = engine.selectSchema(schemaID)
+            if !engine.isReady || engine.activeSchemaID != schemaID {
+                _ = engine.selectSchema(schemaID)
+            }
             Task { @MainActor [weak self] in
-                self?.isWarmingUpEngine = false
+                self?.drainPendingEngineWarmup()
             }
         }
     }
