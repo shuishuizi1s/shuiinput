@@ -43,7 +43,7 @@ import SwiftUI
 
     private var macTray: Color {
       let c = macTokens.keyboardBackground
-      return Color(red: c.r, green: c.g, blue: c.b).opacity(colorScheme == .dark ? 0.42 : 0.54)
+      return Color(red: c.r, green: c.g, blue: c.b).opacity(colorScheme == .dark ? 0.14 : 0.18)
     }
 
     private var macAccent: Color {
@@ -490,16 +490,18 @@ private struct SyncPreferences: View {
 
   private struct MacGlassBackdrop: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
-      if #available(macOS 26.0, *) {
-        let glass = NSGlassEffectView()
-        glass.style = .regular
-        glass.cornerRadius = 0
-        return glass
-      }
       let blur = NSVisualEffectView()
       blur.material = .hudWindow
       blur.blendingMode = .behindWindow
       blur.state = .active
+      if #available(macOS 26.0, *) {
+        let glass = NSGlassEffectView()
+        glass.style = .clear
+        glass.cornerRadius = 0
+        glass.tintColor = nil
+        glass.autoresizingMask = [.width, .height]
+        blur.addSubview(glass)
+      }
       return blur
     }
 

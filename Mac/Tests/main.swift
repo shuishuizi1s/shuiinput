@@ -184,6 +184,16 @@ MainActor.assumeIsolated {
       precondition(!button.isHiddenOrHasHiddenAncestor && view.bounds.contains(frame))
       precondition(frame.width >= button.attributedTitle.size().width)
     }
+    func collectLabels(_ root: NSView) -> [NSTextField] {
+      root.subviews.flatMap { sub in
+        (sub as? NSTextField).map { [$0] } ?? collectLabels(sub)
+      }
+    }
+    for label in collectLabels(view) where !label.isHiddenOrHasHiddenAncestor && !label.stringValue.isEmpty {
+      precondition(
+        label.frame.width >= ceil(label.fittingSize.width),
+        "Label truncated: \(label.stringValue) frame=\(label.frame.width) fit=\(label.fittingSize.width)")
+    }
     print("PASS visible candidates", expected, buttons.count)
   }
   let screen = NSRect(x: -1440, y: -90, width: 1440, height: 870)

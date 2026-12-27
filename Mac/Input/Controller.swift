@@ -76,6 +76,7 @@ private final class PageControlView: NSView {
       let mid = totalPages.map { "\(page)/\($0)" } ?? "\(page)"
       text = left + mid + right
     }
+    label.usesSingleLineMode = true
     label.alignment = compact ? .center : .right
     label.attributedStringValue = NSAttributedString(
       string: text,
@@ -83,9 +84,9 @@ private final class PageControlView: NSView {
         .font: NSFont.monospacedDigitSystemFont(ofSize: compact ? 13 : 11.5, weight: .medium),
         .foregroundColor: color,
       ])
-    let size = label.attributedStringValue.size()
-    let width = compact ? 28 : ceil(size.width) + 6
-    let height = ceil(size.height)
+    let fit = label.fittingSize
+    let width = compact ? 28 : ceil(fit.width) + 6
+    let height = ceil(fit.height)
     frame.size = NSSize(width: width, height: rowHeight)
     label.frame = NSRect(
       x: compact ? 0 : 3, y: floor((rowHeight - height) / 2),
@@ -147,7 +148,11 @@ final class CandidateWindow: NSPanel {
 
     headerBar.wantsLayer = true
     pageTray.wantsLayer = true
+    preeditLabel.usesSingleLineMode = true
+    preeditLabel.maximumNumberOfLines = 1
     preeditLabel.lineBreakMode = .byTruncatingHead
+    modeLabel.usesSingleLineMode = true
+    modeLabel.maximumNumberOfLines = 1
     modeLabel.alignment = .right
     pageControl.onStep = { [weak self] delta in self?.pageStep?(delta) }
     headerBar.addSubview(preeditLabel)
@@ -157,24 +162,27 @@ final class CandidateWindow: NSPanel {
     surface.addSubview(pageTray)
     surface.layer?.addSublayer(headerDivider)
 
+    let blur = NSVisualEffectView()
+    blur.material = .hudWindow
+    blur.blendingMode = .behindWindow
+    blur.state = .active
+    blur.wantsLayer = true
+    blur.layer?.cornerRadius = Self.cornerRadius
+    blur.layer?.masksToBounds = true
+    contentView = blur
+    visualEffectView = blur
+
     if #available(macOS 26.0, *) {
       let glass = NSGlassEffectView()
-      glass.style = .regular
+      glass.style = .clear
       glass.cornerRadius = Self.cornerRadius
+      glass.tintColor = nil
+      glass.autoresizingMask = [.width, .height]
       glass.contentView = surface
-      contentView = glass
+      blur.addSubview(glass)
       glassHost = glass
     } else {
-      let blur = NSVisualEffectView()
-      blur.material = .popover
-      blur.blendingMode = .behindWindow
-      blur.state = .active
-      blur.wantsLayer = true
-      blur.layer?.cornerRadius = Self.cornerRadius
-      blur.layer?.masksToBounds = true
       blur.addSubview(surface)
-      contentView = blur
-      visualEffectView = blur
     }
   }
   @objc private func pick(_ sender: NSButton) { select?(sender.tag) }
@@ -221,26 +229,33 @@ final class CandidateWindow: NSPanel {
     let hairline = 1.0 / max(1.0, scale)
     let radius: CGFloat = style == .seamlessGrid ? 8 : Self.cornerRadius
     let lineAlpha: CGFloat =
-      style == .seamlessGrid ? (isDark ? 0.22 : 0.20) : (isDark ? 0.18 : 0.14)
+      style == .seamlessGrid ? (isDark ? 0.24 : 0.20) : (isDark ? 0.20 : 0.14)
     let lineColor = tokens.hairlineDivider.nsColor(alpha: lineAlpha).cgColor
 
     surface.layer?.cornerRadius = radius
-    if #available(macOS 26.0, *), let glass = glassHost as? NSGlassEffectView {
-      glass.cornerRadius = radius
-      let tintAlpha: CGFloat =
-        style == .seamlessGrid ? (isDark ? 0.56 : 0.72) : (isDark ? 0.28 : 0.40)
-      glass.tintColor = tokens.keyBackground.nsColor(alpha: tintAlpha)
-    } else if let blur = visualEffectView {
+    if let blur = visualEffectView {
+      blur.material = style == .seamlessGrid ? .popover : .hudWindow
       blur.layer?.cornerRadius = radius
       blur.layer?.borderWidth = hairline
-      blur.layer?.borderColor = lineColor
+      blur.layer?.borderColor =
+        (isDark ? NSColor.white.withAlphaComponent(0.18) : NSColor.black.withAlphaComponent(0.10))
+        .cgColor
+    }
+    if #available(macOS 26.0, *), let glass = glassHost as? NSGlassEffectView {
+      glass.cornerRadius = radius
+      glass.tintColor =
+        style == .seamlessGrid
+        ? tokens.keyBackground.nsColor(alpha: isDark ? 0.14 : 0.22)
+        : nil
     }
 
-    let surfaceAlpha: CGFloat =
-      style == .seamlessGrid ? (isDark ? 0.48 : 0.66) : (isDark ? 0.22 : 0.34)
+    // Keep the candidate area transparent so the behind-window frosted/Liquid Glass shines through.
+    surface.layer?.backgroundColor =
+      style == .seamlessGrid
+      ? tokens.keyBackground.nsColor(alpha: isDark ? 0.12 : 0.20).cgColor
+      : NSColor.clear.cgColor
     let trayAlpha: CGFloat =
-      style == .seamlessGrid ? (isDark ? 0.68 : 0.78) : (isDark ? 0.44 : 0.56)
-    surface.layer?.backgroundColor = tokens.keyBackground.nsColor(alpha: surfaceAlpha).cgColor
+      style == .seamlessGrid ? (isDark ? 0.24 : 0.30) : (isDark ? 0.12 : 0.14)
     headerBar.layer?.backgroundColor = tokens.keyboardBackground.nsColor(alpha: trayAlpha).cgColor
     pageTray.layer?.backgroundColor = tokens.keyboardBackground.nsColor(alpha: trayAlpha).cgColor
     headerDivider.backgroundColor = lineColor
@@ -284,19 +299,32 @@ final class CandidateWindow: NSPanel {
     let totalPages = hasMorePages ? nil : max(currentPage, (items.count + 4) / 5)
 
     let preeditDisplay = preedit.isEmpty ? modeText : preedit
-    preeditLabel.attributedStringValue = NSAttributedString(
+    let preeditAttr = NSAttributedString(
       string: preeditDisplay,
       attributes: [
         .font: NSFont.systemFont(ofSize: 12, weight: .medium),
         .foregroundColor: style == .seamlessGrid
           ? secondaryColor : primaryColor.withAlphaComponent(0.88),
       ])
-    let preeditSize = preeditLabel.attributedStringValue.size()
+    preeditLabel.attributedStringValue = preeditAttr
+    preeditLabel.sizeToFit()
+    let preeditW = ceil(max(preeditLabel.frame.width, preeditAttr.size().width + 8))
+    let preeditH = ceil(max(preeditLabel.frame.height, preeditAttr.size().height + 2))
 
     if style == .seamlessGrid {
       // Plan A: Single-row seamless grid [preedit tray | 1..5 candidates | optional page cell]
       modeLabel.isHidden = true
-      let limit = max(60, floor((bounds.width - 120) / 5))
+      let maxLeft = max(220, floor(bounds.width * 0.40))
+      let leftW: CGFloat = preeditDisplay.isEmpty ? 0 : min(maxLeft, preeditW + 20)
+      pageTray.isHidden = !showPaging
+      pageControl.isHidden = !showPaging
+      if showPaging {
+        pageControl.configure(
+          page: currentPage, totalPages: totalPages, hasPrev: hasPrev, hasNext: hasNext,
+          color: secondaryColor, rowHeight: Self.rowHeight, compact: true)
+      }
+      let rightW: CGFloat = showPaging ? pageControl.frame.width : 0
+      let limit = max(60, floor((bounds.width - 16 - leftW - rightW) / 5))
       var widths = [CGFloat]()
       for (i, item) in pageItems.enumerated() {
         let button = makeCandidateButton(
@@ -310,19 +338,11 @@ final class CandidateWindow: NSPanel {
         candidateButtons.append(button)
       }
 
-      let leftW: CGFloat = preeditDisplay.isEmpty ? 0 : min(110, ceil(preeditSize.width) + 18)
-      pageTray.isHidden = !showPaging
-      pageControl.isHidden = !showPaging
-      if showPaging {
-        pageControl.configure(
-          page: currentPage, totalPages: totalPages, hasPrev: hasPrev, hasNext: hasNext,
-          color: secondaryColor, rowHeight: Self.rowHeight, compact: true)
-      }
-      let rightW: CGFloat = showPaging ? pageControl.frame.width : 0
       let totalWidth = min(bounds.width - 16, leftW + widths.reduce(0, +) + rightW)
       let size = NSSize(width: totalWidth, height: Self.rowHeight)
 
       setFrame(Self.placement(size: size, caret: caret, bounds: bounds), display: false)
+      glassHost?.frame = NSRect(origin: .zero, size: size)
       surface.frame = NSRect(origin: .zero, size: size)
 
       CATransaction.begin()
@@ -333,9 +353,8 @@ final class CandidateWindow: NSPanel {
       headerDivider.isHidden = leftW <= 0
       headerDivider.frame = NSRect(
         x: max(0, leftW - hairline), y: 0, width: hairline, height: Self.rowHeight)
-      let ph = ceil(preeditSize.height)
       preeditLabel.frame = NSRect(
-        x: 9, y: floor((Self.rowHeight - ph) / 2), width: max(0, leftW - 18), height: ph)
+        x: 10, y: floor((Self.rowHeight - preeditH) / 2), width: max(0, leftW - 20), height: preeditH)
 
       var x = leftW
       for (i, button) in candidateButtons.enumerated() {
@@ -373,7 +392,7 @@ final class CandidateWindow: NSPanel {
             .foregroundColor: secondaryColor,
           ])
       }
-      let modeSize = showMode ? modeLabel.attributedStringValue.size() : .zero
+      let modeFit = showMode ? modeLabel.fittingSize : .zero
 
       pageControl.isHidden = !showPaging
       if showPaging {
@@ -395,16 +414,17 @@ final class CandidateWindow: NSPanel {
       }
 
       let rightClusterWidth =
-        (showMode ? ceil(modeSize.width) : 0)
+        (showMode ? ceil(modeFit.width) : 0)
         + (showMode && showPaging ? 8 : 0)
         + (showPaging ? pageControl.frame.width : 0)
-      let headerMinWidth = ceil(preeditSize.width) + rightClusterWidth + 32
-      let totalWidth = min(bounds.width - 16, min(360, max(maxRowWidth, headerMinWidth)))
+      let headerMinWidth = preeditW + rightClusterWidth + 36
+      let totalWidth = min(bounds.width - 16, min(480, max(maxRowWidth, headerMinWidth)))
       let rowsHeight = CGFloat(candidateButtons.count) * Self.verticalRowHeight
       let totalHeight = Self.headerHeight + rowsHeight
       let size = NSSize(width: totalWidth, height: totalHeight)
 
       setFrame(Self.placement(size: size, caret: caret, bounds: bounds), display: false)
+      glassHost?.frame = NSRect(origin: .zero, size: size)
       surface.frame = NSRect(origin: .zero, size: size)
 
       CATransaction.begin()
@@ -423,16 +443,15 @@ final class CandidateWindow: NSPanel {
         rightEdge -= pageControl.frame.width + 6
       }
       if showMode {
-        let mw = ceil(modeSize.width)
-        let mh = ceil(modeSize.height)
+        let mw = ceil(modeFit.width)
+        let mh = ceil(modeFit.height)
         modeLabel.frame = NSRect(
           x: rightEdge - mw, y: floor((Self.headerHeight - mh) / 2), width: mw, height: mh)
         rightEdge -= mw + 8
       }
-      let ph = ceil(preeditSize.height)
       preeditLabel.frame = NSRect(
-        x: 10, y: floor((Self.headerHeight - ph) / 2),
-        width: max(20, rightEdge - 10), height: ph)
+        x: 8, y: floor((Self.headerHeight - preeditH) / 2),
+        width: max(20, rightEdge - 8), height: preeditH)
 
       for (i, button) in candidateButtons.enumerated() {
         let y = rowsHeight - CGFloat(i + 1) * Self.verticalRowHeight
@@ -477,7 +496,7 @@ final class CandidateWindow: NSPanel {
             .foregroundColor: secondaryColor,
           ])
       }
-      let modeSize = showMode ? modeLabel.attributedStringValue.size() : .zero
+      let modeFit = showMode ? modeLabel.fittingSize : .zero
 
       pageControl.isHidden = !showPaging
       if showPaging {
@@ -487,10 +506,10 @@ final class CandidateWindow: NSPanel {
       }
 
       let rightClusterWidth =
-        (showMode ? ceil(modeSize.width) : 0)
+        (showMode ? ceil(modeFit.width) : 0)
         + (showMode && showPaging ? 8 : 0)
         + (showPaging ? pageControl.frame.width : 0)
-      let headerMinWidth = ceil(preeditSize.width) + rightClusterWidth + 32
+      let headerMinWidth = preeditW + rightClusterWidth + 36
       let rowSum = widths.reduce(0, +)
       let totalWidth = min(bounds.width - 16, max(rowSum, headerMinWidth))
       let totalHeight = Self.headerHeight + Self.rowHeight
@@ -502,6 +521,7 @@ final class CandidateWindow: NSPanel {
       }
 
       setFrame(Self.placement(size: size, caret: caret, bounds: bounds), display: false)
+      glassHost?.frame = NSRect(origin: .zero, size: size)
       surface.frame = NSRect(origin: .zero, size: size)
 
       CATransaction.begin()
@@ -521,16 +541,15 @@ final class CandidateWindow: NSPanel {
         rightEdge -= pageControl.frame.width + 6
       }
       if showMode {
-        let mw = ceil(modeSize.width)
-        let mh = ceil(modeSize.height)
+        let mw = ceil(modeFit.width)
+        let mh = ceil(modeFit.height)
         modeLabel.frame = NSRect(
           x: rightEdge - mw, y: floor((Self.headerHeight - mh) / 2), width: mw, height: mh)
         rightEdge -= mw + 8
       }
-      let ph = ceil(preeditSize.height)
       preeditLabel.frame = NSRect(
-        x: 10, y: floor((Self.headerHeight - ph) / 2),
-        width: max(20, rightEdge - 10), height: ph)
+        x: 8, y: floor((Self.headerHeight - preeditH) / 2),
+        width: max(20, rightEdge - 8), height: preeditH)
 
       var x: CGFloat = 0
       for (i, button) in candidateButtons.enumerated() {
