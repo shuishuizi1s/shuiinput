@@ -11,7 +11,7 @@ namespace {
 
 constexpr LANGID kLangZhCn = MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED);  // 0x0804
 
-constexpr GUID kSupportCategories[] = {
+const GUID kSupportCategories[] = {
     GUID_TFCAT_TIP_KEYBOARD,
     GUID_TFCAT_TIPCAP_SECUREMODE,
     GUID_TFCAT_TIPCAP_UIELEMENTENABLED,

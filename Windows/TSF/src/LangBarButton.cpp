@@ -2,6 +2,7 @@
 #include "Globals.h"
 
 #include <oleauto.h>
+#include <olectl.h>
 
 namespace shuishui::tsf {
 
