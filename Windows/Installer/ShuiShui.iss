@@ -36,12 +36,15 @@ Source: "..\stage\*.dll"; DestDir: "{app}"; Excludes: "ShuiShuiTSF.dll,rime.dll"
 ; 直接复用仓库的 Resources/RimeData（零配置全拼、四双拼、86 五笔、万象语法模型）
 Source: "..\..\Resources\RimeData\*"; DestDir: "{app}\RimeData"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[Icons]
+Name: "{group}\睡睡输入法设置"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--settings"
+
 [Registry]
 ; 开机自启后台服务（托盘 + Direct2D 渲染 + Rime 引擎）
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ShuiShuiInputServer"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "立即启动睡睡输入法后台服务"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--settings"; Description: "启动睡睡输入法并打开设置面板"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "taskkill"; Parameters: "/F /IM {#MyAppExeName}"; Flags: runhidden; RunOnceId: "KillShuiShuiServer"

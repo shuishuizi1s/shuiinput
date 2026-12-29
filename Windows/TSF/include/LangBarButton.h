@@ -10,7 +10,7 @@ namespace shuishui::tsf {
 
 class LangBarButton final : public ITfLangBarItemButton, public ITfSource {
 public:
-    explicit LangBarButton(std::function<void()> on_toggle);
+    LangBarButton(std::function<void()> on_toggle, std::function<void()> on_open_settings);
     ~LangBarButton();
 
     void SetMode(InputMode mode);
@@ -41,6 +41,7 @@ private:
     std::atomic<ULONG> ref_count_{1};
     InputMode mode_ = InputMode::Pinyin26;
     std::function<void()> on_toggle_;
+    std::function<void()> on_open_settings_;
     ITfLangBarItemSink* sink_ = nullptr;
 };
 

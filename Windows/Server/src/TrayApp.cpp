@@ -10,15 +10,17 @@ namespace shuishui::server {
 
 namespace {
 
-constexpr wchar_t kTrayClassName[] = L"ShuiShuiServerTrayWindow";
 constexpr UINT kMsgTrayIcon = WM_APP + 1;
 constexpr UINT kMsgUpdateCandidateUi = WM_APP + 2;
 
 enum MenuId : UINT {
     kCmdModePinyin = 2001,
     kCmdModeFlypy = 2002,
-    kCmdModeWubi = 2003,
-    kCmdModeEnglish = 2004,
+    kCmdModeZrm = 2003,
+    kCmdModeMspy = 2004,
+    kCmdModeSogou = 2005,
+    kCmdModeWubi = 2006,
+    kCmdModeEnglish = 2007,
     kCmdOpenSettings = 2010,
     kCmdExit = 2099,
 };
@@ -76,9 +78,12 @@ void TrayApp::SavePreferences(const WinPreferences& prefs) {
     if (pipe_server_) {
         pipe_server_->UpdatePreferences(prefs);
     }
+    if (settings_window_) {
+        settings_window_->SyncExternalPreferences(prefs);
+    }
 }
 
-int TrayApp::Run(HINSTANCE hinst) {
+int TrayApp::Run(HINSTANCE hinst, bool open_settings_on_start) {
     hinst_ = hinst;
 
     WNDCLASSEXW wc{};
@@ -128,6 +133,9 @@ int TrayApp::Run(HINSTANCE hinst) {
         }
         PostMessageW(msg_hwnd_, kMsgUpdateCandidateUi, 0, 0);
     };
+    ui_cb.on_open_settings = [this]() {
+        PostMessageW(msg_hwnd_, kMsgOpenSettings, 0, 0);
+    };
 
     pipe_server_ = std::make_unique<PipeServer>(engine_, LoadPreferences(), std::move(ui_cb));
     pipe_server_->Start();
@@ -141,6 +149,10 @@ int TrayApp::Run(HINSTANCE hinst) {
     nid_.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
     lstrcpynW(nid_.szTip, L"\u7761\u7761\u8F93\u5165\u6CD5", ARRAYSIZE(nid_.szTip));
     Shell_NotifyIconW(NIM_ADD, &nid_);
+
+    if (open_settings_on_start && settings_window_ && pipe_server_) {
+        settings_window_->Show(hinst_, pipe_server_->GetPreferences());
+    }
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -157,6 +169,9 @@ void TrayApp::ShowContextMenu() {
     auto prefs = pipe_server_ ? pipe_server_->GetPreferences() : WinPreferences{};
     AppendMenuW(menu, MF_STRING | (prefs.mode == InputMode::Pinyin26 ? MF_CHECKED : 0), kCmdModePinyin, L"\u5168\u62FC");
     AppendMenuW(menu, MF_STRING | (prefs.mode == InputMode::DoubleFlypy ? MF_CHECKED : 0), kCmdModeFlypy, L"\u5C0F\u9E64\u53CC\u62FC");
+    AppendMenuW(menu, MF_STRING | (prefs.mode == InputMode::DoubleZrm ? MF_CHECKED : 0), kCmdModeZrm, L"\u81EA\u7136\u7801\u53CC\u62FC");
+    AppendMenuW(menu, MF_STRING | (prefs.mode == InputMode::DoubleMspy ? MF_CHECKED : 0), kCmdModeMspy, L"\u5FAE\u8F6F\u53CC\u62FC");
+    AppendMenuW(menu, MF_STRING | (prefs.mode == InputMode::DoubleSogou ? MF_CHECKED : 0), kCmdModeSogou, L"\u641C\u72D7\u53CC\u62FC");
     AppendMenuW(menu, MF_STRING | (prefs.mode == InputMode::Wubi86 ? MF_CHECKED : 0), kCmdModeWubi, L"\u7EAF 86 \u4E94\u7B14");
     AppendMenuW(menu, MF_STRING | (prefs.mode == InputMode::English ? MF_CHECKED : 0), kCmdModeEnglish, L"\u82F1\u6587");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -188,7 +203,14 @@ LRESULT TrayApp::HandleMessage(UINT msg, WPARAM w_param, LPARAM l_param) {
     if (msg == kMsgTrayIcon) {
         if (l_param == WM_RBUTTONUP) {
             ShowContextMenu();
-        } else if (l_param == WM_LBUTTONDBLCLK && settings_window_ && pipe_server_) {
+        } else if ((l_param == WM_LBUTTONUP || l_param == WM_LBUTTONDBLCLK) && settings_window_ && pipe_server_) {
+            settings_window_->Show(hinst_, pipe_server_->GetPreferences());
+        }
+        return 0;
+    }
+
+    if (msg == kMsgOpenSettings) {
+        if (settings_window_ && pipe_server_) {
             settings_window_->Show(hinst_, pipe_server_->GetPreferences());
         }
         return 0;
@@ -228,6 +250,21 @@ LRESULT TrayApp::HandleMessage(UINT msg, WPARAM w_param, LPARAM l_param) {
             case kCmdModeFlypy:
                 prefs.mode = InputMode::DoubleFlypy;
                 prefs.last_chinese_mode = InputMode::DoubleFlypy;
+                SavePreferences(prefs);
+                return 0;
+            case kCmdModeZrm:
+                prefs.mode = InputMode::DoubleZrm;
+                prefs.last_chinese_mode = InputMode::DoubleZrm;
+                SavePreferences(prefs);
+                return 0;
+            case kCmdModeMspy:
+                prefs.mode = InputMode::DoubleMspy;
+                prefs.last_chinese_mode = InputMode::DoubleMspy;
+                SavePreferences(prefs);
+                return 0;
+            case kCmdModeSogou:
+                prefs.mode = InputMode::DoubleSogou;
+                prefs.last_chinese_mode = InputMode::DoubleSogou;
                 SavePreferences(prefs);
                 return 0;
             case kCmdModeWubi:

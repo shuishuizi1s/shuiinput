@@ -10,8 +10,8 @@ namespace {
 constexpr DWORD kLangBarSinkCookie = 0x53534C42;  // "SSLB"
 }
 
-LangBarButton::LangBarButton(std::function<void()> on_toggle)
-    : on_toggle_(std::move(on_toggle)) {
+LangBarButton::LangBarButton(std::function<void()> on_toggle, std::function<void()> on_open_settings)
+    : on_toggle_(std::move(on_toggle)), on_open_settings_(std::move(on_open_settings)) {
     DllAddRef();
 }
 
@@ -89,6 +89,8 @@ STDMETHODIMP LangBarButton::GetTooltipString(BSTR* pbstr_tool) {
 STDMETHODIMP LangBarButton::OnClick(TfLBIClick click, POINT /*pt*/, const RECT* /*prc_area*/) {
     if (click == TF_LBI_CLK_LEFT && on_toggle_) {
         on_toggle_();
+    } else if (click == TF_LBI_CLK_RIGHT && on_open_settings_) {
+        on_open_settings_();
     }
     return S_OK;
 }

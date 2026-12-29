@@ -18,6 +18,7 @@ struct UiUpdateCallback {
     std::function<void(const CompositionState&, const CaretRect&, bool has_caret)> on_composition_changed;
     std::function<void()> on_hide_candidates;
     std::function<void(InputMode)> on_mode_changed;
+    std::function<void()> on_open_settings;
 };
 
 class PipeServer {

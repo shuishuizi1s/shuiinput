@@ -182,4 +182,10 @@ std::optional<InputMode> IpcClient::SendToggleMode() {
     return std::nullopt;
 }
 
+void IpcClient::SendOpenSettings() {
+    ipc::FrameHeader hdr;
+    std::vector<uint8_t> resp_payload;
+    Transact(ipc::MessageType::OpenSettings, {}, hdr, resp_payload);
+}
+
 }  // namespace shuishui::tsf

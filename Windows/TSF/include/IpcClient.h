@@ -24,6 +24,7 @@ public:
     void SendFocusChanged(const ipc::FocusChangedRequest& req);
     void SendResetContext();
     std::optional<InputMode> SendToggleMode();
+    void SendOpenSettings();
 
 private:
     bool Transact(ipc::MessageType type,

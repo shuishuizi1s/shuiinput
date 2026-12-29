@@ -233,11 +233,15 @@ bool TextService::InitLangBar() {
     if (FAILED(thread_mgr_->QueryInterface(IID_ITfLangBarItemMgr, reinterpret_cast<void**>(&mgr)))) {
         return false;
     }
-    lang_bar_button_ = new LangBarButton([this]() {
-        if (auto new_mode = ipc_.SendToggleMode()) {
-            if (lang_bar_button_) lang_bar_button_->SetMode(*new_mode);
-        }
-    });
+    lang_bar_button_ = new LangBarButton(
+        [this]() {
+            if (auto new_mode = ipc_.SendToggleMode()) {
+                if (lang_bar_button_) lang_bar_button_->SetMode(*new_mode);
+            }
+        },
+        [this]() {
+            ipc_.SendOpenSettings();
+        });
     HRESULT hr = mgr->AddItem(lang_bar_button_);
     mgr->Release();
     return SUCCEEDED(hr);

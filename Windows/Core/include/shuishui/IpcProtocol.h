@@ -22,6 +22,7 @@ enum class MessageType : uint16_t {
     SelectCandidate = 7,
     Ping = 8,
     Shutdown = 9,
+    OpenSettings = 10,
 
     // Server -> TSF replies
     Ack = 100,

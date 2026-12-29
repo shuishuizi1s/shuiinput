@@ -16,7 +16,10 @@ public:
     TrayApp();
     ~TrayApp();
 
-    int Run(HINSTANCE hinst);
+    static constexpr wchar_t kTrayClassName[] = L"ShuiShuiServerTrayWindow";
+    static constexpr UINT kMsgOpenSettings = WM_APP + 3;
+
+    int Run(HINSTANCE hinst, bool open_settings_on_start = false);
 
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM w_param, LPARAM l_param);

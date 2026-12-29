@@ -238,6 +238,15 @@ void PipeServer::DispatchMessage(HANDLE pipe, const ipc::FrameHeader& hdr, const
         return;
     }
 
+    if (type == ipc::MessageType::OpenSettings) {
+        if (ui_cb_.on_open_settings) {
+            ui_cb_.on_open_settings();
+        }
+        auto frame = ipc::EncodeFrame(ipc::MessageType::Ack, hdr.session_id, {});
+        WriteExact(pipe, frame.data(), frame.size());
+        return;
+    }
+
     auto frame = ipc::EncodeFrame(ipc::MessageType::Ack, hdr.session_id, {});
     WriteExact(pipe, frame.data(), frame.size());
 }

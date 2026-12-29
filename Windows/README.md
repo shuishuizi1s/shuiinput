@@ -22,7 +22,7 @@ ShuiShuiServer.exe (Windows/Server)
 
 - `Core/`：纯标准 C++20 核心模块（无 Win32 依赖，可在 macOS / Linux / Windows 独立编译跑单测）。
 - `TSF/`：薄 TSF COM DLL（`ITfTextInputProcessorEx`、`ITfKeyEventSink`、`ITfCompositionSink`、`ITfLangBarItemButton`），注册 `GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT` 以支持 UWP 与现代应用。
-- `Server/`：单实例后台服务进程，承载 `RimeEngine`、`PipeServer`、`CandidateWindow`（悬浮胶囊 / 无界浮光 / 无界栅格 / 无界纵列）及设置窗口。
+- `Server/`：单实例后台服务进程，承载 `RimeEngine`、`PipeServer`、`CandidateWindow`（悬浮胶囊 / 无界浮光 / 无界栅格 / 无界纵列）及 Direct2D 现代设置面板（`SettingsWindow`，支持「输入 / 外观」双标签、方案即点即生效、实时候选栏预览、托盘左键单击 / 语言栏右键 / 开始菜单 `--settings` 快捷唤起）。
 - `Installer/`：Inno Setup 安装脚本（`ShuiShui.iss`，使用 `restartreplace` 处理升级时 TSF DLL 占用问题）与 PowerShell 构建脚本（`build_win.ps1`）。
 - `Tests/`：核心逻辑单元测试（覆盖智能标点、全半角、URL/邮箱模式、中英混输、Shift 切中英、五笔四码自动上屏、配置 JSON 与 IPC 帧编解码）。
 
