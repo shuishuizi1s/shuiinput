@@ -11,7 +11,7 @@ $BuildDir = Join-Path $WinRoot "build\$Arch"
 $StageDir = Join-Path $WinRoot "stage"
 
 Write-Host "==> Configuring CMake ($Arch / $Configuration)..." -ForegroundColor Cyan
-cmake -S $WinRoot -B $BuildDir -G "Visual Studio 17 2022" -A $Arch
+cmake -S $WinRoot -B $BuildDir -A $Arch
 
 Write-Host "==> Building targets..." -ForegroundColor Cyan
 cmake --build $BuildDir --config $Configuration --parallel
