@@ -1,0 +1,118 @@
+name: Windows Native IME Build & Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'win-v*'
+  pull_request:
+    paths:
+      - 'Windows/**'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake (MSVC x64)
+        run: cmake -S Windows -B Windows/build/x64 -G "Visual Studio 17 2022" -A x64
+
+      - name: Build TSF DLL, Server EXE and Core Tests
+        run: cmake --build Windows/build/x64 --config Release --parallel
+
+      - name: Run C++20 Core Unit Tests
+        run: ctest --test-dir Windows/build/x64 -C Release --output-on-failure
+
+      - name: Download librime Windows x64 runtime
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path Windows/stage, Windows/rime_dl | Out-Null
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; "User-Agent" = "ShuiShuiInput-CI" }
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/rime/librime/releases/latest" -Headers $headers
+          Write-Host "Latest librime release: $($rel.tag_name)"
+
+          # 优先选择包含 plugins/msvc x64 的官方包，回退匹配任意 win64/msvc-x64
+          $asset = $rel.assets | Where-Object { $_.name -match "Windows-msvc-x64.*\.(7z|zip)$" -and $_.name -notmatch "debug|pdb" } | Select-Object -First 1
+          if (-not $asset) {
+            $asset = $rel.assets | Where-Object { $_.name -match "(win64|x64).*\.(7z|zip)$" -and $_.name -notmatch "debug|pdb" } | Select-Object -First 1
+          }
+          if (-not $asset) {
+            throw "No matching Windows x64 librime asset found in $($rel.tag_name)"
+          }
+
+          $archive = Join-Path "Windows/rime_dl" $asset.name
+          Write-Host "Downloading $($asset.name)..."
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archive
+          7z x $archive -oWindows/rime_dl/extracted -y | Out-Null
+
+          $rimeDll = Get-ChildItem -Path Windows/rime_dl/extracted -Recurse -Filter "rime.dll" | Select-Object -First 1
+          if (-not $rimeDll) {
+            throw "rime.dll not found inside $($asset.name)"
+          }
+          Write-Host "Found rime.dll at $($rimeDll.FullName)"
+          Copy-Item -Force (Join-Path $rimeDll.DirectoryName "*.dll") Windows/stage/
+
+      - name: Stage Binaries & Portable Archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Copy-Item -Force Windows/build/x64/Release/ShuiShuiTSF.dll Windows/stage/
+          Copy-Item -Force Windows/build/x64/Release/ShuiShuiServer.exe Windows/stage/
+
+          New-Item -ItemType Directory -Force -Path Windows/dist, Windows/portable | Out-Null
+          Copy-Item -Force Windows/stage/* Windows/portable/
+          Copy-Item -Recurse -Force Resources/RimeData Windows/portable/RimeData
+          Compress-Archive -Path Windows/portable/* -DestinationPath Windows/dist/ShuiShuiInput-Windows-x64-Portable.zip -Force
+
+      - name: Build Inno Setup Installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          iscc Windows/Installer/ShuiShui.iss
+
+      - name: Upload Windows Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShuiShuiInput-Windows-x64
+          path: |
+            Windows/dist/ShuiShuiInput-Windows-x64-Setup.exe
+            Windows/dist/ShuiShuiInput-Windows-x64-Portable.zip
+
+      - name: Publish GitHub Release (on win-v* tag)
+        if: startsWith(github.ref, 'refs/tags/win-v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = $env:GITHUB_REF_NAME
+          $notes = @"
+          ## 睡睡输入法 Windows 原生版 ($tag)
+
+          采用纯 C++20 **薄 TSF COM 前端 (`ShuiShuiTSF.dll`) + 常驻后台引擎服务 (`ShuiShuiServer.exe`)** 双进程架构，内置 `librime` x64 运行时与零配置词库：
+
+          - **双进程隔离**：兼容 UWP / Edge / Chrome AppContainer 沙盒（Named Pipe 显式放行 `ALL APPLICATION PACKAGES`）
+          - **输入方案**：全拼（含智能标点、网址/邮箱模式、中英混输）、小鹤/自然码/微软/搜狗双拼、纯 86 五笔（含 `z` 键反查与四码自动上屏）、英文直出
+          - **原生候选窗**：Direct2D + DirectWrite + Win11 圆角/Acrylic，内置 4 套睡睡外观（悬浮胶囊 / 无界浮光 / 无界栅格 / 无界纵列），支持 Per-Monitor V2 DPI 与多屏边缘自动翻转
+          - **Windows 习惯适配**：任务栏中/英语言栏图标、单按 Shift 切中英、按应用记忆中英状态、Inno Setup 安装包支持 `restartreplace` 热升级
+
+          ### 安装方式
+          1. 下载下方 `ShuiShuiInput-Windows-x64-Setup.exe` 并运行安装（需管理员权限以注册 TSF 文本服务）。
+          2. 安装完成后按 `Win + Space` 切换到 **睡睡输入法** 即可使用；托盘右键可切换方案与候选栏外观。
+          "@
+          gh release create $tag `
+            Windows/dist/ShuiShuiInput-Windows-x64-Setup.exe `
+            Windows/dist/ShuiShuiInput-Windows-x64-Portable.zip `
+            --title "睡睡输入法 Windows 原生版 $tag" `
+            --notes $notes
