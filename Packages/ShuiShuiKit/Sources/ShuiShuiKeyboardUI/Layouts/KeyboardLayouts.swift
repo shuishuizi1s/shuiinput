@@ -9,12 +9,16 @@ public protocol KeyboardLayoutActionDelegate: AnyObject {
     func layoutDidTapMultiTapPunctuation()
     func layoutDidTapSegment()
     func layoutDidTapSpace()
+    func layoutCanActivateSpaceTrackpad() -> Bool
+    func layoutDidActivateSpaceTrackpad()
     func layoutDidMoveCursor(delta: Int)
     func layoutDidDeleteSingle()
     func layoutDidDeleteClearAll()
+    func layoutDidUndoDeleteClear()
     func layoutDidTapReturn()
     func layoutDidTapOpenDrawer(_ drawer: TopBarDrawerKind)
     func layoutDidRequestMode(_ mode: InputMode)
+    func layoutDidToggleLanguage()
     func layoutDidToggleShift()
     func layoutPopupHostView() -> UIView
 }
@@ -23,13 +27,24 @@ public extension KeyboardLayoutActionDelegate {
     func layoutDidTapCharacter(_ text: String, isFlick: Bool, touch: LetterTouch?) {
         layoutDidTapCharacter(text, isFlick: isFlick)
     }
+
+    func layoutDidToggleLanguage() {
+        layoutDidRequestMode(.english)
+    }
+
+    func layoutCanActivateSpaceTrackpad() -> Bool {
+        true
+    }
+
+    func layoutDidActivateSpaceTrackpad() {}
+    func layoutDidUndoDeleteClear() {}
 }
 
 private extension KeyGestureKind {
     var isTypingKey: Bool {
         switch self {
-        case .character, .directionalCharacter, .space: return true
-        case .delete, .custom: return false
+        case .character, .directionalCharacter: return true
+        case .space, .delete, .custom: return false
         }
     }
 }
@@ -41,28 +56,38 @@ public class BaseTouchKeyboardView: UIView {
     public var flickEnabled: Bool = true
     public var trackpadEnabled: Bool = true
     public var hapticsEnabled: Bool = true
+    public var hapticStrength: HapticStrength = PreferencesStore.defaultHapticStrength
     public var soundEnabled: Bool = false
+    public var soundVolume: Double = PreferencesStore.defaultKeySoundVolume
     public var hasFullAccess: Bool = false
 
     let popupBubble = KeyPopupBubbleView()
-    let haptic = HapticController()
+    let haptic = HapticController.shared
     let hitTestEngine = HitTestBiasEngine()
 
     var keyViews: [String: KeyCapView] = [:]
     var hitRects: [KeyHitRect] = []
     var currentTheme: KeyboardThemeTokens = .light
 
+    @MainActor
     private final class KeyTouch {
         let sequenceNumber: Int
         var keyID: String
         var letterTouch: LetterTouch?
         let kind: KeyGestureKind
         let beganAt: TimeInterval
-        let gesture = TouchGestureStateMachine()
+        lazy var gesture = TouchGestureStateMachine()
         var committedOnPress = false
-        var didRepeatDelete = false
-        var repeatTimer: Timer?
+        var waitingForReleaseInside = false
+        var spaceTrackpadActive = false
+        var spaceTrackpadLastX: CGFloat = 0
         var longPressTimer: Timer?
+        var deleteRepeatTimer: Timer?
+        var deleteBeganX: CGFloat = 0
+        var deleteMinSwipeX: CGFloat = 0
+        var deleteDidSwipeClear = false
+        var deleteShowingSwipeHint = false
+        var deleteDidTriggerSwipeAction = false
 
         init(sequenceNumber: Int, keyID: String, kind: KeyGestureKind, beganAt: TimeInterval) {
             self.sequenceNumber = sequenceNumber
@@ -73,7 +98,10 @@ public class BaseTouchKeyboardView: UIView {
     }
 
     private var activeTouches: [ObjectIdentifier: KeyTouch] = [:]
-    private var immediateBeganTimestamps: [ObjectIdentifier: TimeInterval] = [:]
+
+    // UIKit can replay the view callbacks after a panel was hidden and shown
+    // again. Track the touch itself, since its timestamp changes as it moves.
+    private let immediateTouches = NSHashTable<UITouch>(options: [.weakMemory, .objectPointerPersonality])
     private var pendingActions = OrderedTouchActions<Int, (keyID: String, event: TouchGestureEvent, touch: LetterTouch?)>()
     private var nextSequenceNumber = 0
     private var popupTouchID: ObjectIdentifier?
@@ -87,8 +115,7 @@ public class BaseTouchKeyboardView: UIView {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
         haptic.prepare()
-        let immediateRecognizer = BaseTouchImmediateRecognizer(owner: self)
-        addGestureRecognizer(immediateRecognizer)
+        addGestureRecognizer(KeyboardTouchObserver())
     }
 
     @available(*, unavailable)
@@ -104,61 +131,239 @@ public class BaseTouchKeyboardView: UIView {
         super.didMoveToWindow()
         if let _ = window {
             haptic.attach(to: self)
-            haptic.prepare()
+            haptic.prepare(strength: hapticStrength)
         } else {
             cancelActiveTouches()
         }
     }
 
     func gestureKind(for keyID: String) -> KeyGestureKind { .custom }
+    func isKeyEnabled(_ keyID: String) -> Bool { true }
     func isTextControl(_ keyID: String) -> Bool { false }
     func allowsDirectionalLongPress(for keyID: String) -> Bool { false }
+    func directionalCenterTitle(for keyID: String) -> String? { nil }
+    func requiresReleaseInside(_ keyID: String) -> Bool { false }
     func commitsOnPress(for keyID: String, kind: KeyGestureKind) -> Bool {
         switch kind {
-        case .character, .space, .delete, .custom: return true
+        case let .character(_, flickUp):
+            return !(flickEnabled && flickUp != nil)
+        case .space, .delete, .custom: return true
         case .directionalCharacter: return false
         }
     }
     func popupLabelAfterCommit(for keyID: String, defaultLabel: String) -> String { defaultLabel }
     func executePrimaryAction(for keyID: String) {}
+    func executePrimaryAction(for keyID: String, touch: LetterTouch?) {
+        executePrimaryAction(for: keyID)
+    }
     func preferredHitKeyIDs() -> Set<String> { [] }
+    func guardedHitKeyIDs() -> Set<String> { [] }
+    func verticalThumbBias() -> Double { 0.0 }
+    func setSpaceTrackpadVisual(active: Bool, keyID: String) {}
+
+    func animateTrackpadFocus(active: Bool, spaceKeyID: String, extraViews: [UIView] = []) {
+        let targetAlpha: CGFloat = active ? 0.36 : 1.0
+        let apply = {
+            for (id, cap) in self.keyViews where id != spaceKeyID {
+                cap.alpha = targetAlpha
+            }
+            for view in extraViews {
+                view.alpha = targetAlpha
+            }
+        }
+        if UIAccessibility.isReduceMotionEnabled || window == nil {
+            apply()
+        } else {
+            UIView.animate(
+                withDuration: active ? 0.13 : 0.095,
+                delay: 0,
+                options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState],
+                animations: apply
+            )
+        }
+    }
 
     var resolvedScale: CGFloat {
         let s = traitCollection.displayScale
         return s > 0 ? s : 3.0
     }
 
+    static func makeLanguageToggleTitle(isEnglish: Bool, theme: KeyboardThemeTokens) -> NSAttributedString {
+        let primaryColor = UIColor(theme.functionKeyText)
+        let mutedColor = theme.functionKeyText != theme.primaryText
+            ? UIColor(theme.functionKeyText).withAlphaComponent(0.58)
+            : UIColor(theme.secondaryText)
+        let activeAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 15, weight: .semibold),
+            .foregroundColor: primaryColor
+        ]
+        let inactiveAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 11.5, weight: .regular),
+            .foregroundColor: mutedColor,
+            .baselineOffset: 0.7
+        ]
+        let slashAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 10.5, weight: .regular),
+            .foregroundColor: mutedColor.withAlphaComponent(0.55),
+            .baselineOffset: 0.9
+        ]
+        let result = NSMutableAttributedString()
+        result.append(NSAttributedString(string: "中", attributes: isEnglish ? inactiveAttrs : activeAttrs))
+        result.append(NSAttributedString(string: "/", attributes: slashAttrs))
+        result.append(NSAttributedString(string: "英", attributes: isEnglish ? activeAttrs : inactiveAttrs))
+        return result
+    }
+
     private func letterTouch(for id: String, point: CGPoint) -> LetterTouch? {
-        guard id.hasPrefix("qwerty."), let rect = hitRects.first(where: { $0.id == id }) else { return nil }
+        let isLetterOrT9Digit = id.hasPrefix("qwerty.")
+            || (id.hasPrefix("t9.") && id.count == 4 && ("2"..."9").contains(id.last!))
+        guard isLetterOrT9Digit, let rect = hitRects.first(where: { $0.id == id }) else { return nil }
         return LetterTouch(x: (point.x - rect.midX) / (rect.width + 5),
                            y: (point.y - rect.midY) / (rect.height + 6))
     }
 
     func keyID(at point: CGPoint) -> String? {
-        hitTestEngine.resolveKeyID(atX: point.x, y: point.y, in: hitRects, preferredKeyIDs: preferredHitKeyIDs())
+        let sample = KeyboardGrid.sharedEdgePoint(point)
+        return hitTestEngine.resolveKeyID(
+            atX: sample.x,
+            y: sample.y,
+            in: hitRects,
+            preferredKeyIDs: preferredHitKeyIDs(),
+            guardedKeyIDs: guardedHitKeyIDs(),
+            verticalThumbBias: verticalThumbBias()
+        )
+    }
+
+    // All KeyCapViews are non-interactive; BaseTouchKeyboardView owns touch routing
+    // across keycaps, inter-key gaps, and outer margins.
+    func touchTarget(at point: CGPoint) -> UIView? {
+        keyID(at: point) != nil ? self : nil
+    }
+
+    public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        // UIKit owns interactive subviews (such as the T9 sidebar). All KeyCapViews
+        // route directly through BaseTouchKeyboardView using the same hit engine.
+        super.hitTest(KeyboardGrid.sharedEdgePoint(point), with: event)
+    }
+
+    private func showDeleteStatusPill(
+        symbolName: String,
+        text: String,
+        tintColor: UIColor,
+        above key: KeyCapView,
+        progress: CGFloat,
+        pop: Bool
+    ) {
+        guard let host = actionDelegate?.layoutPopupHostView() else { return }
+        if popupBubble.superview !== host {
+            host.addSubview(popupBubble)
+        }
+        let convertedFrame = key.convert(key.bounds, to: host)
+        popupBubble.showStatusPill(
+            symbolName: symbolName,
+            text: text,
+            tintColor: tintColor,
+            above: convertedFrame,
+            in: host.bounds,
+            theme: currentTheme,
+            progress: progress,
+            pop: pop
+        )
+    }
+
+    private func scheduleDeleteRepeat(for press: KeyTouch, touchID: ObjectIdentifier, after delay: TimeInterval) {
+        press.deleteRepeatTimer?.invalidate()
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self, weak press] timer in
+            Task { @MainActor in
+                guard let self, let press, press.deleteRepeatTimer === timer,
+                      self.activeTouches[touchID] === press, !self.isHidden else { return }
+                self.haptic.triggerDeleteRepeat(hapticsEnabled: self.hapticsEnabled, hapticStrength: self.hapticStrength)
+                self.executePrimaryAction(for: press.keyID)
+                guard press.deleteRepeatTimer === timer, self.activeTouches[touchID] === press else { return }
+                let duration = ProcessInfo.processInfo.systemUptime - press.beganAt
+                self.scheduleDeleteRepeat(
+                    for: press,
+                    touchID: touchID,
+                    after: TouchGestureStateMachine.deleteRepeatInterval(heldDuration: duration)
+                )
+            }
+        }
+        press.deleteRepeatTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func handleDeleteMove(_ press: KeyTouch, point: CGPoint) {
+        guard let key = keyViews[press.keyID], !isHidden else { return }
+        let x = point.x
+        let threshold = CGFloat(TouchGestureStateMachine.Config.default.deleteSwipeLeftThreshold)
+        let hintDeadZone: CGFloat = 8
+        if !press.deleteDidSwipeClear {
+            let dx = x - press.deleteBeganX
+            if dx <= -threshold {
+                press.deleteDidSwipeClear = true
+                press.deleteDidTriggerSwipeAction = true
+                press.deleteShowingSwipeHint = false
+                press.deleteMinSwipeX = x
+                press.deleteRepeatTimer?.invalidate()
+                press.deleteRepeatTimer = nil
+                haptic.triggerCursorStep(hapticsEnabled: hapticsEnabled)
+                showDeleteStatusPill(
+                    symbolName: "arrow.uturn.backward",
+                    text: "已清空 · 右滑撤回",
+                    tintColor: .systemRed,
+                    above: key,
+                    progress: 1.0,
+                    pop: true
+                )
+                actionDelegate?.layoutDidDeleteClearAll()
+            } else if dx <= -hintDeadZone {
+                press.deleteShowingSwipeHint = true
+                let span = max(1, threshold - hintDeadZone)
+                let progress = min(1, max(0, (-dx - hintDeadZone) / span))
+                let tint: UIColor = progress >= 0.55 ? .systemRed : UIColor(currentTheme.primaryText)
+                showDeleteStatusPill(
+                    symbolName: "arrow.left",
+                    text: "清空",
+                    tintColor: tint,
+                    above: key,
+                    progress: progress,
+                    pop: false
+                )
+            } else if press.deleteShowingSwipeHint {
+                press.deleteShowingSwipeHint = false
+                popupBubble.hide()
+            }
+        } else {
+            if x < press.deleteMinSwipeX { press.deleteMinSwipeX = x }
+            guard x - press.deleteMinSwipeX >= threshold else { return }
+            press.deleteDidSwipeClear = false
+            press.deleteDidTriggerSwipeAction = true
+            press.deleteBeganX = x
+            press.deleteMinSwipeX = x
+            haptic.triggerCursorStep(hapticsEnabled: hapticsEnabled)
+            showDeleteStatusPill(
+                symbolName: "arrow.uturn.backward",
+                text: "已撤回",
+                tintColor: UIColor(currentTheme.accentBackground),
+                above: key,
+                progress: 1.0,
+                pop: true
+            )
+            actionDelegate?.layoutDidUndoDeleteClear()
+        }
     }
 
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard !isHidden else { return }
-        let unhandled = touches.filter { touch in
-            immediateBeganTimestamps[ObjectIdentifier(touch)] != touch.timestamp
-        }
+        let unhandled = touches.filter { !immediateTouches.contains($0) }
         guard !unhandled.isEmpty else { return }
         processTouchesBegan(unhandled, with: event)
     }
 
     fileprivate func handleImmediateTouchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard !isHidden else { return }
-        let owned = touches.filter { $0.view === self }
-        guard !owned.isEmpty else { return }
-        if immediateBeganTimestamps.count > 16 {
-            let cutoff = ProcessInfo.processInfo.systemUptime - 2.0
-            immediateBeganTimestamps = immediateBeganTimestamps.filter { $0.value >= cutoff }
-        }
-        for touch in owned {
-            immediateBeganTimestamps[ObjectIdentifier(touch)] = touch.timestamp
-        }
-        processTouchesBegan(owned, with: event)
+        for touch in touches { immediateTouches.add(touch) }
+        processTouchesBegan(touches, with: event)
     }
 
     fileprivate func handleImmediateTouchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -181,10 +386,30 @@ public class BaseTouchKeyboardView: UIView {
 
     private func processTouchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches.sorted(by: { $0.timestamp < $1.timestamp }) {
+            guard !isHidden else { break }
             let touchID = ObjectIdentifier(touch)
             let point = touch.location(in: self)
             guard activeTouches[touchID] == nil,
-                  let keyID = keyID(at: point) else { continue }
+                  let keyID = keyID(at: point),
+                  isKeyEnabled(keyID) else { continue }
+
+            // Fire tactile & visual feedback before finishing overlapping taps
+            // so synchronous Rime decoding / candidate updates never delay haptics.
+            let initialKind = gestureKind(for: keyID)
+            let feedbackKind: KeyFeedbackKind = switch initialKind {
+            case .delete: .delete
+            case .custom: .modifier
+            case .character, .directionalCharacter, .space: .character
+            }
+            keyViews[keyID]?.isPressed = true
+            haptic.triggerKeyTap(
+                hapticsEnabled: hapticsEnabled,
+                hapticStrength: hapticStrength,
+                soundEnabled: soundEnabled,
+                soundVolume: soundVolume,
+                kind: feedbackKind,
+                hasFullAccess: hasFullAccess
+            )
 
             finishOverlappingTaps()
             // Shift, space and T9 gestures depend on the state after the preceding key.
@@ -198,38 +423,40 @@ public class BaseTouchKeyboardView: UIView {
             press.letterTouch = letterTouch(for: keyID, point: point)
             nextSequenceNumber &+= 1
             activeTouches[touchID] = press
-
             keyViews[keyID]?.isPressed = true
-            let feedbackKind: KeyFeedbackKind = switch kind {
-            case .delete: .delete
-            case .custom: .modifier
-            case .character, .directionalCharacter, .space: .character
-            }
-            haptic.triggerKeyTap(
-                hapticsEnabled: hapticsEnabled,
-                soundEnabled: soundEnabled,
-                kind: feedbackKind,
-                hasFullAccess: hasFullAccess
-            )
 
+            // A destructive action can be cancelled by sliding out. It must not
+            // join the ordered typing queue or block a second finger.
+            if requiresReleaseInside(keyID) {
+                press.waitingForReleaseInside = true
+                continue
+            }
             if commitsOnPress(for: keyID, kind: kind), pendingActions.firstTouchID == nil {
-                // Zero-latency touch-down commit for letters, space, and punctuation.
+                // Zero-latency touch-down commit for letters, space, delete, return, and punctuation.
                 // Keep the key visually pressed until lift, never queuing a second commit or slide retarget.
                 press.committedOnPress = true
                 if case let .character(primary, _) = kind {
-                    if let touch = press.letterTouch {
-                        actionDelegate?.layoutDidTapCharacter(primary, isFlick: false, touch: touch)
-                    } else {
-                        executePrimaryAction(for: keyID)
-                    }
                     popupTouchID = touchID
-                    let label = popupLabelAfterCommit(for: keyID, defaultLabel: primary)
-                    showPopup(label: label, for: keyID, isFlick: false)
-                } else if kind == .delete {
-                    actionDelegate?.layoutDidDeleteSingle()
-                    scheduleDeleteRepeat(for: press, after: 0.30)
+                    showPopup(label: primary, for: keyID, isFlick: false)
+                    executePrimaryAction(for: keyID, touch: press.letterTouch)
+                    let committedLabel = popupLabelAfterCommit(for: keyID, defaultLabel: primary)
+                    if committedLabel != primary, popupTouchID == touchID {
+                        showPopup(label: committedLabel, for: keyID, isFlick: false)
+                    }
                 } else {
+                    if kind == .delete {
+                        press.deleteBeganX = point.x
+                        press.deleteMinSwipeX = point.x
+                    }
                     executePrimaryAction(for: keyID)
+                    if kind == .delete, activeTouches[touchID] === press {
+                        scheduleDeleteRepeat(for: press, touchID: touchID, after: 0.30)
+                    } else if kind == .space, trackpadEnabled,
+                              activeTouches[touchID] === press,
+                              actionDelegate?.layoutCanActivateSpaceTrackpad() == true {
+                        press.spaceTrackpadLastX = point.x
+                        scheduleSpaceTrackpadLongPress(for: press, touchID: touchID)
+                    }
                 }
                 continue
             }
@@ -260,16 +487,62 @@ public class BaseTouchKeyboardView: UIView {
     }
 
     public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        let unhandled = touches.filter { immediateBeganTimestamps[ObjectIdentifier($0)] == nil }
+        let unhandled = touches.filter { !immediateTouches.contains($0) }
         guard !unhandled.isEmpty else { return }
         processTouchesMoved(unhandled, with: event)
+    }
+
+    private func scheduleSpaceTrackpadLongPress(for press: KeyTouch, touchID: ObjectIdentifier) {
+        press.longPressTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.22, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let active = self.activeTouches[touchID], active === press else { return }
+                active.longPressTimer = nil
+                guard self.trackpadEnabled,
+                      self.actionDelegate?.layoutCanActivateSpaceTrackpad() == true else { return }
+                active.spaceTrackpadActive = true
+                self.actionDelegate?.layoutDidActivateSpaceTrackpad()
+                self.haptic.triggerCursorStep(hapticsEnabled: self.hapticsEnabled)
+                self.setSpaceTrackpadVisual(active: true, keyID: active.keyID)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        press.longPressTimer = timer
     }
 
     private func processTouchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             let touchID = ObjectIdentifier(touch)
-            guard let press = activeTouches[touchID], !press.committedOnPress else { continue }
+            guard let press = activeTouches[touchID] else { continue }
             let point = touch.location(in: self)
+            if press.spaceTrackpadActive {
+                let step: CGFloat = 12.0
+                let dx = point.x - press.spaceTrackpadLastX
+                let steps = Int(dx / step)
+                if steps != 0 {
+                    press.spaceTrackpadLastX += CGFloat(steps) * step
+                    haptic.triggerCursorStep(hapticsEnabled: hapticsEnabled)
+                    actionDelegate?.layoutDidMoveCursor(delta: steps)
+                }
+                let residual = point.x - press.spaceTrackpadLastX
+                let shift = max(-3.5, min(3.5, residual * 0.32))
+                keyViews[press.keyID]?.setTrackpadLabelShift(shift)
+                continue
+            }
+            if press.committedOnPress {
+                if press.kind == .delete {
+                    handleDeleteMove(press, point: point)
+                } else if press.kind == .space, press.longPressTimer != nil,
+                          abs(point.x - press.spaceTrackpadLastX) > 14.0 {
+                    press.longPressTimer?.invalidate()
+                    press.longPressTimer = nil
+                }
+                continue
+            }
+            if press.waitingForReleaseInside {
+                if !isInsideKey(press.keyID, point: point) { finishTouch(touchID, cancelled: true) }
+                continue
+            }
             var action = press.gesture.move(
                 x: point.x,
                 y: point.y,
@@ -277,7 +550,14 @@ public class BaseTouchKeyboardView: UIView {
                 trackpadEnabled: trackpadEnabled
             )
 
-            if action == .none,
+            let hasFlickUp: Bool = {
+                if case let .character(_, flickUp) = press.kind {
+                    return flickEnabled && flickUp != nil
+                }
+                return false
+            }()
+
+            if action == .none, !hasFlickUp,
                let target = hitTestEngine.slideTarget(from: press.keyID, atX: point.x, y: point.y, in: hitRects) {
                 action = press.gesture.retargetLetter(to: gestureKind(for: target), x: point.x, y: point.y)
                 if case .showPopup = action {
@@ -293,6 +573,9 @@ public class BaseTouchKeyboardView: UIView {
 
             switch action {
             case let .showPopup(label, isFlick):
+                if isFlick {
+                    haptic.triggerCursorStep(hapticsEnabled: hapticsEnabled)
+                }
                 if popupTouchID == nil || popupTouchID == touchID {
                     popupTouchID = touchID
                     showPopup(label: label, for: press.keyID, isFlick: isFlick)
@@ -306,8 +589,6 @@ public class BaseTouchKeyboardView: UIView {
                     showDirectionalPopup(options: options, selected: selected, for: press.keyID)
                 }
             case .deleteClearAll:
-                press.repeatTimer?.invalidate()
-                press.repeatTimer = nil
                 pendingActions.enqueue((press.keyID, action, press.letterTouch), for: press.sequenceNumber)
             case .moveCursor:
                 pendingActions.enqueue((press.keyID, action, press.letterTouch), for: press.sequenceNumber)
@@ -319,44 +600,57 @@ public class BaseTouchKeyboardView: UIView {
     }
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        let unhandled = touches.filter { touch in
-            let id = ObjectIdentifier(touch)
-            if immediateBeganTimestamps[id] != nil {
-                immediateBeganTimestamps.removeValue(forKey: id)
-                return false
-            }
-            return true
-        }
-        guard !unhandled.isEmpty else { return }
-        finishTouches(unhandled, cancelled: false)
+        for touch in touches { immediateTouches.remove(touch) }
+        // UIKit can deliver the end only to the view. finishTouch consumes the
+        // active entry once, so either delivery path can safely close a hold.
+        finishTouches(touches, cancelled: false)
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        let unhandled = touches.filter { touch in
-            let id = ObjectIdentifier(touch)
-            if immediateBeganTimestamps[id] != nil {
-                immediateBeganTimestamps.removeValue(forKey: id)
-                return false
-            }
-            return true
-        }
-        guard !unhandled.isEmpty else { return }
-        finishTouches(unhandled, cancelled: true)
+        for touch in touches { immediateTouches.remove(touch) }
+        finishTouches(touches, cancelled: true)
+    }
+
+    fileprivate func cancelInterruptedTouches(_ ids: Set<ObjectIdentifier>) {
+        for id in ids { finishTouch(id, cancelled: true) }
+        deliverPendingActions()
+    }
+
+    private func isInsideKey(_ keyID: String, point: CGPoint) -> Bool {
+        hitRects.contains { $0.id == keyID && $0.contains(px: point.x, py: point.y) }
     }
 
     private func finishTouches(_ touches: Set<UITouch>, cancelled: Bool) {
         for touch in touches {
-            finishTouch(ObjectIdentifier(touch), cancelled: cancelled)
+            let id = ObjectIdentifier(touch)
+            if let press = activeTouches[id], press.waitingForReleaseInside {
+                let confirm = !cancelled && isInsideKey(press.keyID, point: touch.location(in: self))
+                finishTouch(id, cancelled: true)
+                if confirm { executePrimaryAction(for: press.keyID) }
+            } else {
+                finishTouch(id, cancelled: cancelled)
+            }
         }
         deliverPendingActions()
     }
 
     private func finishTouch(_ touchID: ObjectIdentifier, cancelled: Bool) {
         guard let press = activeTouches.removeValue(forKey: touchID) else { return }
-        press.repeatTimer?.invalidate()
-        press.repeatTimer = nil
         press.longPressTimer?.invalidate()
         press.longPressTimer = nil
+        press.deleteRepeatTimer?.invalidate()
+        press.deleteRepeatTimer = nil
+        if press.spaceTrackpadActive {
+            press.spaceTrackpadActive = false
+            keyViews[press.keyID]?.setTrackpadLabelShift(0, animated: true)
+            setSpaceTrackpadVisual(active: false, keyID: press.keyID)
+        }
+        if press.deleteShowingSwipeHint || press.deleteDidTriggerSwipeAction {
+            let keepBriefly = press.deleteDidTriggerSwipeAction
+            press.deleteShowingSwipeHint = false
+            press.deleteDidTriggerSwipeAction = false
+            popupBubble.hide(afterDelay: keepBriefly ? 0.22 : 0)
+        }
         if !activeTouches.values.contains(where: { $0.keyID == press.keyID }) {
             keyViews[press.keyID]?.isPressed = false
         }
@@ -365,13 +659,13 @@ public class BaseTouchKeyboardView: UIView {
             popupBubble.hide()
         }
 
-        if press.committedOnPress { return }
+        if press.committedOnPress || press.waitingForReleaseInside { return }
         if cancelled {
             pendingActions.cancel(press.sequenceNumber)
             return
         }
         let action = press.gesture.end()
-        if action != .none && !press.didRepeatDelete {
+        if action != .none {
             pendingActions.enqueue((press.keyID, action, press.letterTouch), for: press.sequenceNumber)
         }
         pendingActions.finish(press.sequenceNumber)
@@ -379,10 +673,14 @@ public class BaseTouchKeyboardView: UIView {
 
     func cancelActiveTouches() {
         for press in activeTouches.values {
-            press.repeatTimer?.invalidate()
-            press.repeatTimer = nil
             press.longPressTimer?.invalidate()
             press.longPressTimer = nil
+            press.deleteRepeatTimer?.invalidate()
+            press.deleteRepeatTimer = nil
+            if press.spaceTrackpadActive {
+                press.spaceTrackpadActive = false
+                setSpaceTrackpadVisual(active: false, keyID: press.keyID)
+            }
             keyViews[press.keyID]?.isPressed = false
         }
         activeTouches.removeAll(keepingCapacity: true)
@@ -395,11 +693,7 @@ public class BaseTouchKeyboardView: UIView {
         while let (keyID, action, touch) = pendingActions.nextAction() {
             switch action {
             case .commitPrimary:
-                if let touch, case let .character(primary, _) = gestureKind(for: keyID) {
-                    actionDelegate?.layoutDidTapCharacter(primary, isFlick: false, touch: touch)
-                } else {
-                    executePrimaryAction(for: keyID)
-                }
+                executePrimaryAction(for: keyID, touch: touch)
             case let .commitFlick(text), let .commitDirectional(text):
                 actionDelegate?.layoutDidTapCharacter(text, isFlick: true)
             case .deleteSingle:
@@ -414,7 +708,6 @@ public class BaseTouchKeyboardView: UIView {
                 break
             }
         }
-        startDeleteHoldIfNeeded()
     }
 
     private func showPopup(label: String, for keyID: String, isFlick: Bool) {
@@ -441,6 +734,7 @@ public class BaseTouchKeyboardView: UIView {
         popupBubble.showDirectional(
             options: options,
             selected: selected,
+            centerTitle: directionalCenterTitle(for: keyID),
             above: convertedFrame,
             in: host.bounds,
             theme: currentTheme
@@ -465,43 +759,14 @@ public class BaseTouchKeyboardView: UIView {
         press.longPressTimer = timer
         RunLoop.main.add(timer, forMode: .common)
     }
-
-    private func startDeleteHoldIfNeeded() {
-        guard let firstID = pendingActions.firstTouchID,
-              let press = activeTouches.values.first(where: { $0.sequenceNumber == firstID }),
-              press.kind == .delete,
-              !press.gesture.isDeleteSwipeTriggered,
-              press.repeatTimer == nil else { return }
-        let heldDuration = ProcessInfo.processInfo.systemUptime - press.beganAt
-        scheduleDeleteRepeat(for: press, after: max(0, 0.34 - heldDuration))
-    }
-
-    private func scheduleDeleteRepeat(for press: KeyTouch, after interval: TimeInterval) {
-        let timer = Timer(timeInterval: interval, repeats: false) { [weak self, weak press] timer in
-            Task { @MainActor in
-                guard let self, let press, press.repeatTimer === timer else { return }
-                press.didRepeatDelete = true
-                self.actionDelegate?.layoutDidDeleteSingle()
-                guard press.repeatTimer === timer else { return }
-                let heldDuration = ProcessInfo.processInfo.systemUptime - press.beganAt
-                let nextInterval = TouchGestureStateMachine.deleteRepeatInterval(heldDuration: heldDuration)
-                self.scheduleDeleteRepeat(for: press, after: nextInterval)
-            }
-        }
-        press.repeatTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
-    }
 }
 
-/// Receives touch events at T=0ms before iOS's window-level `_UISystemGestureGateGestureRecognizer`
-/// can delay or swallow idle edge/bottom-corner taps (e.g. Return, Delete, Shift, 123).
+/// A passive early delivery path for edge touches on BaseTouchKeyboardView.
 @MainActor
-private final class BaseTouchImmediateRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
-    private weak var owner: BaseTouchKeyboardView?
+final class KeyboardTouchObserver: UIGestureRecognizer, UIGestureRecognizerDelegate {
     private var trackedTouches: Set<ObjectIdentifier> = []
 
-    init(owner: BaseTouchKeyboardView) {
-        self.owner = owner
+    init() {
         super.init(target: nil, action: nil)
         cancelsTouchesInView = false
         delaysTouchesBegan = false
@@ -517,36 +782,48 @@ private final class BaseTouchImmediateRecognizer: UIGestureRecognizer, UIGesture
         true
     }
 
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        touch.view === view
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
-        for touch in touches where touch.view === owner {
-            trackedTouches.insert(ObjectIdentifier(touch))
-        }
-        owner?.handleImmediateTouchesBegan(touches, with: event)
+        let owned = touches.filter { $0.view === view }
+        guard !owned.isEmpty else { return }
+        for touch in owned { trackedTouches.insert(ObjectIdentifier(touch)) }
+        (view as? BaseTouchKeyboardView)?.handleImmediateTouchesBegan(owned, with: event)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesMoved(touches, with: event)
-        owner?.handleImmediateTouchesMoved(touches, with: event)
+        (view as? BaseTouchKeyboardView)?.handleImmediateTouchesMoved(touches, with: event)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesEnded(touches, with: event)
-        for touch in touches { trackedTouches.remove(ObjectIdentifier(touch)) }
-        owner?.handleImmediateTouchesEnded(touches, with: event)
-        if trackedTouches.isEmpty { state = .failed }
+        (view as? BaseTouchKeyboardView)?.handleImmediateTouchesEnded(touches, with: event)
+        finish(touches)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesCancelled(touches, with: event)
-        for touch in touches { trackedTouches.remove(ObjectIdentifier(touch)) }
-        owner?.handleImmediateTouchesCancelled(touches, with: event)
+        (view as? BaseTouchKeyboardView)?.handleImmediateTouchesCancelled(touches, with: event)
+        finish(touches)
+    }
+
+    private func finish(_ touches: Set<UITouch>) {
+        for touch in touches {
+            trackedTouches.remove(ObjectIdentifier(touch))
+        }
         if trackedTouches.isEmpty { state = .failed }
     }
 
     override func reset() {
+        if !trackedTouches.isEmpty {
+            (view as? BaseTouchKeyboardView)?.cancelInterruptedTouches(trackedTouches)
+            trackedTouches.removeAll(keepingCapacity: true)
+        }
         super.reset()
-        trackedTouches.removeAll(keepingCapacity: true)
     }
 }
 
@@ -558,12 +835,15 @@ public final class T9KeyboardView: BaseTouchKeyboardView {
     private let pinyinSidebar = T9PinyinSidebarView()
     private var activePunctuation: String?
     private var isComposing: Bool = false
+    private var returnKeyType: UIReturnKeyType = .default
     private var pinyinCandidates: [T9SyllableCandidate] = []
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
         for cell in cells {
-            let cap = KeyCapView(id: cell.id)
+            let isLetter: Bool
+            if case .digit = cell.action { isLetter = true } else { isLetter = false }
+            let cap = KeyCapView(id: cell.id, isLetterKey: isLetter)
             addSubview(cap)
             keyViews[cell.id] = cap
         }
@@ -572,7 +852,9 @@ public final class T9KeyboardView: BaseTouchKeyboardView {
             guard let self else { return }
             self.haptic.triggerKeyTap(
                 hapticsEnabled: self.hapticsEnabled,
+                hapticStrength: self.hapticStrength,
                 soundEnabled: self.soundEnabled,
+                soundVolume: self.soundVolume,
                 kind: .character,
                 hasFullAccess: self.hasFullAccess
             )
@@ -586,15 +868,18 @@ public final class T9KeyboardView: BaseTouchKeyboardView {
         activePunctuation: String?,
         isComposing: Bool,
         pinyinCandidates: [T9SyllableCandidate],
+        returnKeyType: UIReturnKeyType = .default,
         theme: KeyboardThemeTokens
     ) {
         let themeChanged = currentTheme != theme
         let keyAppearanceChanged = themeChanged || self.activePunctuation != activePunctuation
             || self.isComposing != isComposing
+            || self.returnKeyType != returnKeyType
         let candidatesChanged = self.pinyinCandidates != pinyinCandidates
         let wasShowingSidebar = shouldShowPinyinSidebar
         self.activePunctuation = activePunctuation
         self.isComposing = isComposing
+        self.returnKeyType = returnKeyType
         self.pinyinCandidates = pinyinCandidates
         self.currentTheme = theme
 
@@ -605,7 +890,33 @@ public final class T9KeyboardView: BaseTouchKeyboardView {
             setNeedsLayout()
         }
         if showSidebar && (candidatesChanged || themeChanged || sidebarVisibilityChanged) {
-            pinyinSidebar.update(candidates: pinyinCandidates, theme: currentTheme)
+            pinyinSidebar.update(
+                candidates: pinyinCandidates,
+                theme: currentTheme,
+                animated: !sidebarVisibilityChanged && !themeChanged
+            )
+        }
+        if !wasShowingSidebar && showSidebar {
+            pinyinSidebar.layer.removeAllAnimations()
+            if !themeChanged && !UIAccessibility.isReduceMotionEnabled && window != nil {
+                pinyinSidebar.alpha = 0
+                pinyinSidebar.transform = CGAffineTransform(translationX: -4, y: 0)
+                UIView.animate(
+                    withDuration: 0.11,
+                    delay: 0,
+                    options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+                ) {
+                    self.pinyinSidebar.alpha = 1
+                    self.pinyinSidebar.transform = .identity
+                }
+            } else {
+                pinyinSidebar.alpha = 1
+                pinyinSidebar.transform = .identity
+            }
+        } else if wasShowingSidebar && !showSidebar {
+            pinyinSidebar.layer.removeAllAnimations()
+            pinyinSidebar.alpha = 1
+            pinyinSidebar.transform = .identity
         }
         if keyAppearanceChanged || sidebarVisibilityChanged {
             refreshKeys(full: themeChanged)
@@ -632,19 +943,21 @@ public final class T9KeyboardView: BaseTouchKeyboardView {
 
             var title = cell.title
             var attributedTitle: NSAttributedString?
+            var sfSymbolName = cell.sfSymbolName
             var pressedSymbol: String?
             var symbolSize: CGFloat = 19
             var symbolWeight: UIImage.SymbolWeight = .regular
             var cornerHint: String?
             var isAccent = false
+            var isDimmed = false
             var fontSize: CGFloat = 16.5
+            var fontWeight: UIFont.Weight = .regular
             var opticalOffset: CGPoint = .zero
 
             switch cell.action {
             case .multiTapPunctuation:
                 if let active = activePunctuation {
                     title = active
-                    isAccent = true
                     fontSize = 19
                     if active == "，" || active == "。" {
                         opticalOffset = CGPoint(x: 3.5, y: 0)
@@ -660,18 +973,38 @@ public final class T9KeyboardView: BaseTouchKeyboardView {
             case .delete:
                 pressedSymbol = "delete.left.fill"
                 symbolSize = 19.5
-                symbolWeight = .regular
-            case .returnKey:
-                isAccent = isComposing
-                symbolSize = 21
                 symbolWeight = .medium
+            case .returnKey:
+                let appearance = ReturnKeyAppearance.resolve(
+                    returnKeyType: returnKeyType,
+                    isComposing: isComposing,
+                    isEnglish: false
+                )
+                title = appearance.title
+                sfSymbolName = appearance.sfSymbolName
+                fontSize = appearance.fontSize
+                fontWeight = appearance.fontWeight
+                isAccent = appearance.isAccent
+                symbolSize = 20
+                symbolWeight = .medium
+                cap.accessibilityLabel = appearance.accessibilityLabel
             case .openEmoji:
                 cap.accessibilityLabel = "表情"
             case .segment:
-                title = isComposing ? "分词" : "换行"
+                title = "分词"
                 fontSize = 14.5
+                isDimmed = !isComposing
+                cap.accessibilityLabel = "分词"
             case .space:
                 fontSize = 15.5
+            case .switchToEnglish:
+                if cell.id == "t9.lang" {
+                    title = nil
+                    attributedTitle = Self.makeLanguageToggleTitle(isEnglish: false, theme: currentTheme)
+                    cap.accessibilityLabel = "中英文切换"
+                } else if cell.col == 0 {
+                    fontSize = 15
+                }
             default:
                 if cell.col == 0 {
                     fontSize = 15
@@ -681,30 +1014,33 @@ public final class T9KeyboardView: BaseTouchKeyboardView {
             cap.configure(
                 title: title,
                 attributedTitle: attributedTitle,
-                sfSymbolName: cell.sfSymbolName,
+                sfSymbolName: sfSymbolName,
                 pressedSfSymbolName: pressedSymbol,
                 symbolPointSize: symbolSize,
                 symbolWeight: symbolWeight,
                 cornerHint: cornerHint,
                 fontSize: fontSize,
-                fontWeight: .regular,
+                fontWeight: fontWeight,
                 opticalOffset: opticalOffset,
                 cornerRadius: t9Radius,
                 isFunction: cell.isFunctionStyle,
                 isAccent: isAccent,
+                isDimmed: isDimmed,
+                matchesLetters: cell.action == .space || cell.action == .multiTapPunctuation,
+                animateAccentTransition: cell.action == .returnKey,
                 theme: currentTheme
             )
         }
     }
 
     private func makeOpticalPunctuationTitle(theme: KeyboardThemeTokens) -> NSAttributedString {
-        let font = UIFont.systemFont(ofSize: 16, weight: .regular)
+        let font = UIFont.systemFont(ofSize: 15.5, weight: .regular)
         let color = UIColor(theme.primaryText)
         let result = NSMutableAttributedString()
-        result.append(NSAttributedString(string: ",", attributes: [.font: font, .foregroundColor: color, .kern: 0.8]))
-        // Negative kern compensates for full-width Chinese period's built-in trailing em whitespace
-        result.append(NSAttributedString(string: "。", attributes: [.font: font, .foregroundColor: color, .kern: -5.5]))
-        result.append(NSAttributedString(string: "?!", attributes: [.font: font, .foregroundColor: color, .kern: 0.7]))
+        // Negative kern compensates for full-width Chinese punctuation's built-in trailing em whitespace
+        result.append(NSAttributedString(string: "，", attributes: [.font: font, .foregroundColor: color, .kern: -4.5]))
+        result.append(NSAttributedString(string: "。", attributes: [.font: font, .foregroundColor: color, .kern: -5.2]))
+        result.append(NSAttributedString(string: "?!", attributes: [.font: font, .foregroundColor: color, .kern: 0.6]))
         return result
     }
 
@@ -720,14 +1056,37 @@ public final class T9KeyboardView: BaseTouchKeyboardView {
         super.layoutSubviews()
         guard bounds.width > 28, bounds.height > 21 else { return }
         let isSeamless = currentTheme.isSeamlessGrid
-        let grid = KeyboardGrid(size: bounds.size, scale: resolvedScale, gap: isSeamless ? 0 : KeyboardGrid.gap)
-        pinyinSidebar.frame = grid.frame(row: 0, col: 0, rowSpan: 4)
+        let gap: CGFloat = isSeamless ? 0 : KeyboardGrid.gap
+        let grid = KeyboardGrid(size: bounds.size, scale: resolvedScale, gap: gap)
+        let sidebarFrame = grid.frame(row: 0, col: 0, rowSpan: 4)
+        pinyinSidebar.bounds = CGRect(origin: .zero, size: sidebarFrame.size)
+        pinyinSidebar.center = CGPoint(x: sidebarFrame.midX, y: sidebarFrame.midY)
+
+        // Align T9's bottom-row 中/英 left edge with QWERTY's 中/英 while keeping the right edge flush before Return.
+        let row3CenterSpan = grid.frame(row: 3, col: 1, rowSpan: 1, colSpan: 3)
+        let qwertyLang = KeyboardGrid.qwertyLangRange(width: bounds.width, isSeamless: isSeamless)
+        let langMinX = min(qwertyLang.minX, row3CenterSpan.maxX - KeyboardGrid.qwertyMinInnerKeyWidth)
+        let langRect = KeyboardThemeResolver.pixelAlign(
+            CGRect(x: langMinX, y: row3CenterSpan.minY,
+                   width: row3CenterSpan.maxX - langMinX, height: row3CenterSpan.height),
+            scale: resolvedScale
+        )
+        let spaceRect = KeyboardThemeResolver.pixelAlign(
+            CGRect(x: row3CenterSpan.minX, y: row3CenterSpan.minY,
+                   width: langRect.minX - gap - row3CenterSpan.minX, height: row3CenterSpan.height),
+            scale: resolvedScale
+        )
 
         let showSidebar = shouldShowPinyinSidebar
         hitRects.removeAll(keepingCapacity: true)
         for cell in cells {
             guard let cap = keyViews[cell.id] else { continue }
-            let rect = grid.frame(row: cell.row, col: cell.col, rowSpan: cell.rowSpan, colSpan: cell.colSpan)
+            let rect: CGRect
+            switch cell.id {
+            case "t9.space": rect = spaceRect
+            case "t9.lang": rect = langRect
+            default: rect = grid.frame(row: cell.row, col: cell.col, rowSpan: cell.rowSpan, colSpan: cell.colSpan)
+            }
             cap.setLayoutFrame(rect)
             if isSeamless {
                 var edges: SeamlessGridEdges = [.bottom]
@@ -742,8 +1101,12 @@ public final class T9KeyboardView: BaseTouchKeyboardView {
         }
     }
 
+    override func isKeyEnabled(_ keyID: String) -> Bool {
+        keyID == "t9.seg" ? isComposing : true
+    }
+
     override func isTextControl(_ keyID: String) -> Bool {
-        keyID == "t9.ret" || keyID == "t9.seg"
+        keyID == "t9.seg"
     }
 
     func sidebarEdgeHitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -757,7 +1120,11 @@ public final class T9KeyboardView: BaseTouchKeyboardView {
     }
 
     override func allowsDirectionalLongPress(for keyID: String) -> Bool {
-        false
+        !isComposing
+    }
+
+    override func directionalCenterTitle(for keyID: String) -> String? {
+        cells.first(where: { $0.id == keyID })?.title
     }
 
     override func popupLabelAfterCommit(for keyID: String, defaultLabel: String) -> String {
@@ -773,22 +1140,55 @@ public final class T9KeyboardView: BaseTouchKeyboardView {
         case .space: return .space
         case .delete: return .delete
         case .multiTapPunctuation:
-            return .character(primary: activePunctuation ?? "，", flickUp: nil)
+            let primary = activePunctuation ?? "，"
+            if !isComposing, let options = cell.action.directionalLongPressOptions {
+                return .directionalCharacter(primary: primary, options: options)
+            }
+            return .character(primary: primary, flickUp: nil)
         case let .digit(_, label):
+            if !isComposing, let options = cell.action.directionalLongPressOptions {
+                return .directionalCharacter(primary: label, options: options)
+            }
             return .character(primary: label, flickUp: nil)
         default: return .custom
         }
     }
 
+    override func setSpaceTrackpadVisual(active: Bool, keyID: String) {
+        guard keyID == "t9.space", let cap = keyViews[keyID] else { return }
+        if active {
+            cap.configure(
+                title: "← 移动光标 →",
+                fontSize: 13.5,
+                fontWeight: .medium,
+                cornerRadius: CGFloat(currentTheme.t9CornerRadius),
+                isAccent: true,
+                theme: currentTheme
+            )
+        } else {
+            refreshKeys(full: true)
+        }
+        animateTrackpadFocus(active: active, spaceKeyID: keyID, extraViews: [pinyinSidebar])
+    }
+
     override func executePrimaryAction(for keyID: String) {
+        executePrimaryAction(for: keyID, touch: nil)
+    }
+
+    override func executePrimaryAction(for keyID: String, touch: LetterTouch?) {
         guard let cell = cells.first(where: { $0.id == keyID }) else { return }
         switch cell.action {
         case .openNumbers: actionDelegate?.layoutDidTapOpenDrawer(.numbers)
         case .openSymbols: actionDelegate?.layoutDidTapOpenDrawer(.symbols)
-        case .switchToEnglish: actionDelegate?.layoutDidRequestMode(.english)
+        case .switchToEnglish:
+            if cell.id == "t9.lang" {
+                actionDelegate?.layoutDidToggleLanguage()
+            } else {
+                actionDelegate?.layoutDidRequestMode(.english)
+            }
         case .openEmoji: actionDelegate?.layoutDidTapOpenDrawer(.emoji)
         case .multiTapPunctuation: actionDelegate?.layoutDidTapMultiTapPunctuation()
-        case let .digit(d, _): actionDelegate?.layoutDidTapCharacter(d, isFlick: false)
+        case let .digit(d, _): actionDelegate?.layoutDidTapCharacter(d, isFlick: false, touch: touch)
         case .delete: actionDelegate?.layoutDidDeleteSingle()
         case .segment: actionDelegate?.layoutDidTapSegment()
         case .returnKey: actionDelegate?.layoutDidTapReturn()
@@ -807,9 +1207,14 @@ public enum EnglishShiftState: Int {
 
 @MainActor
 public final class QwertyKeyboardView: BaseTouchKeyboardView {
+    private var hasConfiguredKeys = false
+    private var lastFlickEnabled: Bool?
     private var mode: InputMode = .pinyin26
     private var shiftState: EnglishShiftState = .off
     private var isComposing: Bool = false
+    private var returnKeyType: UIReturnKeyType = .default
+    private var composingText: String = ""
+    private var pinyinScheme: PinyinScheme = .full
     private var activePunctuation: String?
     private var homeRowBounds = CGRect.zero
 
@@ -830,7 +1235,7 @@ public final class QwertyKeyboardView: BaseTouchKeyboardView {
     private func buildKeyViews() {
         for row in qwertySpecs {
             for spec in row {
-                let v = KeyCapView(id: spec.id)
+                let v = KeyCapView(id: spec.id, isLetterKey: true)
                 addSubview(v)
                 keyViews[spec.id] = v
             }
@@ -842,40 +1247,73 @@ public final class QwertyKeyboardView: BaseTouchKeyboardView {
         }
     }
 
+    public override var flickEnabled: Bool {
+        didSet {
+            if oldValue != flickEnabled, hasConfiguredKeys {
+                lastFlickEnabled = flickEnabled
+                refreshLettersAndShift()
+            }
+        }
+    }
+
     public func updateState(
         mode: InputMode,
         shiftState: EnglishShiftState,
         isComposing: Bool,
+        composingText: String = "",
+        pinyinScheme: PinyinScheme = .full,
         activePunctuation: String? = nil,
+        returnKeyType: UIReturnKeyType = .default,
         theme: KeyboardThemeTokens
     ) {
         let themeChanged = currentTheme != theme
-        let needsFullRefresh = self.mode != mode || self.shiftState != shiftState
-            || themeChanged
+        let initial = !hasConfiguredKeys || themeChanged
+        let flickChanged = lastFlickEnabled != flickEnabled
+        let modeChanged = self.mode != mode
+        let languageChanged = (self.mode == .english) != (mode == .english)
+        let previousShiftState = self.shiftState
+        let shiftChanged = previousShiftState != shiftState
+        let returnChanged = self.isComposing != isComposing
+            || self.returnKeyType != returnKeyType
+            || languageChanged
         let puncChanged = self.activePunctuation != activePunctuation
-        guard needsFullRefresh || self.isComposing != isComposing || puncChanged else { return }
-        if self.mode != mode { cancelActiveTouches() }
+        if modeChanged { cancelActiveTouches() }
         self.mode = mode
         self.shiftState = shiftState
         self.isComposing = isComposing
+        self.returnKeyType = returnKeyType
+        self.composingText = composingText
+        self.pinyinScheme = pinyinScheme
         self.activePunctuation = activePunctuation
         self.currentTheme = theme
-        if needsFullRefresh {
-            refreshKeys()
-        } else if puncChanged {
-            refreshPunctuationKey()
+        self.lastFlickEnabled = flickEnabled
+        hasConfiguredKeys = true
+
+        // The letter rows are identical across all three QWERTY modes.
+        if initial || shiftChanged || flickChanged {
+            refreshLettersAndShift()
+            if !initial && previousShiftState != .capsLock && shiftState == .capsLock {
+                keyViews[shiftID]?.pulseIcon()
+            }
         }
-        refreshReturnKey()
+        if initial { refreshFixedKeys() }
+        if initial || languageChanged {
+            refreshLanguageKeys(animated: !initial && languageChanged && !themeChanged)
+        }
+        if initial || languageChanged || puncChanged { refreshPunctuationKey() }
+        if initial || returnChanged { refreshReturnKey() }
         if themeChanged { setNeedsLayout() }
     }
 
-    private func refreshKeys() {
-        let isEn = (mode == .english)
+    private func refreshLettersAndShift() {
         let keyRadius = CGFloat(currentTheme.qwertyCornerRadius)
         let isUppercase = (shiftState != .off)
 
         // Optical height compensation: lowercase letters sit 1.5pt larger than uppercase
         let letterFontSize: CGFloat = isUppercase ? 19.0 : 20.5
+
+        let showsFlickHints = flickEnabled
+        let offsetY: CGFloat = showsFlickHints ? 2.5 : 0
 
         for (rowIndex, row) in qwertySpecs.enumerated() {
             for (colIndex, spec) in row.enumerated() {
@@ -888,9 +1326,9 @@ public final class QwertyKeyboardView: BaseTouchKeyboardView {
                 }
                 cap.configure(
                     title: main,
-                    cornerHint: nil,
+                    cornerHint: showsFlickHints ? spec.flickPunctuation : nil,
                     fontSize: letterFontSize,
-                    opticalOffset: CGPoint(x: offsetX, y: 0),
+                    opticalOffset: CGPoint(x: offsetX, y: offsetY),
                     cornerRadius: keyRadius,
                     theme: currentTheme
                 )
@@ -910,13 +1348,16 @@ public final class QwertyKeyboardView: BaseTouchKeyboardView {
                 theme: currentTheme
             )
         }
+    }
 
+    private func refreshFixedKeys() {
+        let keyRadius = CGFloat(currentTheme.qwertyCornerRadius)
         keyViews[deleteID]?.configure(
             title: nil,
             sfSymbolName: "delete.left",
             pressedSfSymbolName: "delete.left.fill",
             symbolPointSize: 17.5,
-            symbolWeight: .regular,
+            symbolWeight: .medium,
             cornerRadius: keyRadius,
             isFunction: true,
             theme: currentTheme
@@ -928,21 +1369,38 @@ public final class QwertyKeyboardView: BaseTouchKeyboardView {
             isFunction: true,
             theme: currentTheme
         )
-        refreshPunctuationKey()
+    }
+
+    private func refreshLanguageKeys(animated: Bool = false) {
+        let isEn = mode == .english
+        let keyRadius = CGFloat(currentTheme.qwertyCornerRadius)
         keyViews[spaceID]?.configure(
             title: isEn ? "space" : "空格",
             fontSize: 15,
             cornerRadius: keyRadius,
             isFunction: false,
+            matchesLetters: true,
             theme: currentTheme
         )
-        keyViews[langID]?.configure(
-            title: nil,
-            attributedTitle: makeLanguageToggleTitle(isEnglish: isEn, theme: currentTheme),
-            cornerRadius: keyRadius,
-            isFunction: true,
-            theme: currentTheme
-        )
+        let configureLang: () -> Void = {
+            self.keyViews[self.langID]?.configure(
+                title: nil,
+                attributedTitle: Self.makeLanguageToggleTitle(isEnglish: isEn, theme: self.currentTheme),
+                cornerRadius: keyRadius,
+                isFunction: true,
+                theme: self.currentTheme
+            )
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled, let langCap = keyViews[langID], langCap.window != nil {
+            UIView.transition(
+                with: langCap,
+                duration: 0.09,
+                options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState],
+                animations: configureLang
+            )
+        } else {
+            configureLang()
+        }
     }
 
     private func refreshPunctuationKey() {
@@ -957,7 +1415,7 @@ public final class QwertyKeyboardView: BaseTouchKeyboardView {
                 opticalOffset: offset,
                 cornerRadius: keyRadius,
                 isFunction: false,
-                isAccent: true,
+                isAccent: false,
                 theme: currentTheme
             )
         } else {
@@ -975,38 +1433,26 @@ public final class QwertyKeyboardView: BaseTouchKeyboardView {
     }
 
     private func refreshReturnKey() {
+        let appearance = ReturnKeyAppearance.resolve(
+            returnKeyType: returnKeyType,
+            isComposing: isComposing,
+            isEnglish: mode == .english,
+            compact: true
+        )
         keyViews[returnID]?.configure(
-            title: nil,
-            sfSymbolName: "return",
+            title: appearance.title,
+            sfSymbolName: appearance.sfSymbolName,
             symbolPointSize: 17.5,
             symbolWeight: .medium,
+            fontSize: appearance.fontSize,
+            fontWeight: appearance.fontWeight,
             cornerRadius: CGFloat(currentTheme.qwertyCornerRadius),
             isFunction: true,
-            isAccent: isComposing,
+            isAccent: appearance.isAccent,
+            animateAccentTransition: true,
             theme: currentTheme
         )
-    }
-
-    private func makeLanguageToggleTitle(isEnglish: Bool, theme: KeyboardThemeTokens) -> NSAttributedString {
-        let primaryColor = UIColor(theme.primaryText)
-        let mutedColor = UIColor(theme.secondaryText)
-        let activeAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 15, weight: .semibold),
-            .foregroundColor: primaryColor
-        ]
-        let inactiveAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 11.5, weight: .regular),
-            .foregroundColor: mutedColor
-        ]
-        let slashAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 10.5, weight: .regular),
-            .foregroundColor: mutedColor.withAlphaComponent(0.65)
-        ]
-        let result = NSMutableAttributedString()
-        result.append(NSAttributedString(string: "中", attributes: isEnglish ? inactiveAttrs : activeAttrs))
-        result.append(NSAttributedString(string: "/", attributes: slashAttrs))
-        result.append(NSAttributedString(string: "英", attributes: isEnglish ? activeAttrs : inactiveAttrs))
-        return result
+        keyViews[returnID]?.accessibilityLabel = appearance.accessibilityLabel
     }
 
     public override func layoutSubviews() {
@@ -1150,7 +1596,7 @@ public final class QwertyKeyboardView: BaseTouchKeyboardView {
     }
 
     override func isTextControl(_ keyID: String) -> Bool {
-        keyID == shiftID || keyID == returnID
+        keyID == shiftID
     }
 
     override func allowsDirectionalLongPress(for keyID: String) -> Bool {
@@ -1164,6 +1610,43 @@ public final class QwertyKeyboardView: BaseTouchKeyboardView {
         return defaultLabel
     }
 
+    override func preferredHitKeyIDs() -> Set<String> {
+        guard !composingText.isEmpty else { return [] }
+        switch mode {
+        case .pinyin26 where !pinyinScheme.isDoublePinyin:
+            return PinyinNextKeyPredictor.preferredKeyIDs(for: composingText)
+        case .english:
+            return EnglishNextKeyPredictor.preferredKeyIDs(for: composingText)
+        default:
+            return []
+        }
+    }
+
+    override func guardedHitKeyIDs() -> Set<String> {
+        [returnID, langID, symID, shiftID]
+    }
+
+    override func verticalThumbBias() -> Double {
+        1.5
+    }
+
+    override func setSpaceTrackpadVisual(active: Bool, keyID: String) {
+        guard keyID == spaceID, let cap = keyViews[spaceID] else { return }
+        if active {
+            cap.configure(
+                title: "← 移动光标 →",
+                fontSize: 13.5,
+                fontWeight: .medium,
+                cornerRadius: CGFloat(currentTheme.qwertyCornerRadius),
+                isAccent: true,
+                theme: currentTheme
+            )
+        } else {
+            refreshLanguageKeys()
+        }
+        animateTrackpadFocus(active: active, spaceKeyID: keyID)
+    }
+
     override func gestureKind(for keyID: String) -> KeyGestureKind {
         if keyID == spaceID { return .space }
         if keyID == deleteID { return .delete }
@@ -1173,19 +1656,23 @@ public final class QwertyKeyboardView: BaseTouchKeyboardView {
         }
         if let spec = spec(for: keyID) {
             let label = (shiftState != .off) ? spec.letter.uppercased() : spec.letter
-            return .character(primary: label, flickUp: nil)
+            return .character(primary: label, flickUp: flickEnabled ? spec.flickPunctuation : nil)
         }
         return .custom
     }
 
     override func executePrimaryAction(for keyID: String) {
+        executePrimaryAction(for: keyID, touch: nil)
+    }
+
+    override func executePrimaryAction(for keyID: String, touch: LetterTouch?) {
         if keyID == puncID {
             actionDelegate?.layoutDidTapMultiTapPunctuation()
             return
         }
         if let spec = spec(for: keyID) {
             let out = (shiftState != .off) ? spec.letter.uppercased() : spec.letter
-            actionDelegate?.layoutDidTapCharacter(out, isFlick: false)
+            actionDelegate?.layoutDidTapCharacter(out, isFlick: false, touch: touch)
             return
         }
         switch keyID {
@@ -1193,7 +1680,7 @@ public final class QwertyKeyboardView: BaseTouchKeyboardView {
             actionDelegate?.layoutDidToggleShift()
         case deleteID: actionDelegate?.layoutDidDeleteSingle()
         case symID: actionDelegate?.layoutDidTapOpenDrawer(.numbers)
-        case langID: actionDelegate?.layoutDidRequestMode(mode == .english ? .pinyin26 : .english)
+        case langID: actionDelegate?.layoutDidToggleLanguage()
         case spaceID: actionDelegate?.layoutDidTapSpace()
         case returnID: actionDelegate?.layoutDidTapReturn()
         default: break

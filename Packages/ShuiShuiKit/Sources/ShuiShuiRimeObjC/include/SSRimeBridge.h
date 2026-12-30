@@ -43,6 +43,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (BOOL)ensureSession;
 - (BOOL)selectSchema:(NSString *)schemaID;
+- (void)setOption:(NSString *)option value:(BOOL)value;
 - (SSRimeSnapshotObjC *)processKeyCode:(int)keyCode mask:(int)mask candidateLimit:(NSInteger)limit;
 - (nullable SSRimeSnapshotObjC *)replaceInput:(NSString *)input candidateLimit:(NSInteger)limit;
 - (SSRimeSnapshotObjC *)selectCandidateAtIndex:(NSUInteger)index candidateLimit:(NSInteger)limit;

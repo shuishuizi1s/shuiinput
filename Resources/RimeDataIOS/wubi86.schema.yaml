@@ -1,0 +1,74 @@
+# Rime schema - ShuiShui Pure Wubi 86 (Zero Pinyin Mix)
+schema:
+  schema_id: wubi86
+  name: 睡睡五笔86
+  version: "1.0"
+  description: 睡睡输入法纯 86 版五笔方案（不混拼音，四码唯一自动上屏）
+
+switches:
+  - name: ascii_mode
+    reset: 0
+  - name: full_shape
+    reset: 0
+  - name: emoji
+    reset: 1
+  - name: traditionalization
+    reset: 0
+
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+  translators:
+    - punct_translator
+    - table_translator
+  filters:
+    - simplifier@emoji
+    - simplifier@traditionalization
+    - uniquifier
+
+emoji:
+  opencc_config: emoji.json
+  option_name: emoji
+  tips: none
+
+traditionalization:
+  opencc_config: s2t.json
+  option_name: traditionalization
+  tips: none
+
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxy
+  delimiter: " ;'"
+  max_code_length: 4
+  auto_select: true
+  auto_select_unique_candidate: true
+
+translator:
+  dictionary: wubi86
+  enable_charset_filter: true
+  enable_sentence: false
+  enable_encoder: true
+  encode_commit_history: true
+  max_phrase_length: 4
+  db_class: tabledb
+  enable_user_dict: true
+  enable_completion: true
+
+punctuator:
+  import_preset: default
+
+key_binder:
+  import_preset: default

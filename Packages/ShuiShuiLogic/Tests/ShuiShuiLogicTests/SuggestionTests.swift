@@ -45,6 +45,15 @@ final class SuggestionTests: XCTestCase {
         XCTAssertEqual(WordPrediction.local(after: "我爱").first, "你")
         XCTAssertTrue(WordPrediction.local(after: "北京").contains("大学"))
         XCTAssertFalse(WordPrediction.local(after: "我").isEmpty)
+        // Real-corpus N-gram cross-word transitions outside curated CHAT overrides.
+        XCTAssertFalse(WordPrediction.local(after: "朋友").isEmpty)
+        XCTAssertFalse(WordPrediction.local(after: "觉得").isEmpty)
+        XCTAssertFalse(WordPrediction.local(after: "人工智能").isEmpty)
+        // Multi-length suffix fallback merges shorter-suffix predictions without duplicates.
+        let longResults = WordPrediction.local(after: "今天天气")
+        XCTAssertEqual(longResults.first, "真好")
+        XCTAssertEqual(Set(longResults).count, longResults.count)
+        XCTAssertGreaterThan(longResults.count, 4)
         for word in ["", "abc", "今天!", "龘龘龘龘"] {
             XCTAssertEqual(WordPrediction.local(after: word), [])
         }
@@ -107,6 +116,9 @@ final class SuggestionTests: XCTestCase {
         await fulfillment(of: [done], timeout: 2)
         XCTAssertEqual(session.merging(with: local).map(\.text), ["你好", "你号", "泥嚎", "你"])
         XCTAssertEqual(session.merging(with: local).map(\.index), [-1, -100, -101, 8])
+        XCTAssertEqual(session.merging(with: local, insertAt: 2).map(\.text), ["你好", "你", "你号", "泥嚎"])
+        XCTAssertEqual(session.merging(with: local, insertAt: 99).map(\.text), ["你好", "你", "你号", "泥嚎"])
+        XCTAssertEqual(session.merging(with: local, insertAt: 0).map(\.text), ["你号", "泥嚎", "你好", "你"])
         session.reset()
         XCTAssertEqual(session.merging(with: local), local)
     }
@@ -131,5 +143,60 @@ final class SuggestionTests: XCTestCase {
             await Task.yield()
             XCTAssertTrue(session.suggestions.isEmpty)
         }
+    }
+
+    @MainActor
+    func testCloudLRUCacheAndFastSlowWindow() async throws {
+        var fetchCount = 0
+        let slowSession = CloudSuggestionSession(
+            delay: .milliseconds(20),
+            fastWindow: .milliseconds(5)
+        ) { _ in
+            fetchCount += 1
+            return ["云词一", "云词二"]
+        }
+        let done = expectation(description: "slow fetch")
+        let local = [Candidate(index: 0, text: "默认一"), Candidate(index: 1, text: "默认二")]
+        slowSession.update(mode: .pinyin26, composition: CompositionState(preedit: "ni hao", candidates: local),
+                           allowed: { true }) { done.fulfill() }
+        await fulfillment(of: [done], timeout: 2)
+        XCTAssertEqual(fetchCount, 1)
+        XCTAssertFalse(slowSession.arrivedWithinFastWindow)
+
+        // Second identical query hits LRU cache synchronously (0 ms, fastWindow = true, no extra fetch).
+        slowSession.update(mode: .pinyin26, composition: CompositionState(preedit: "ni hao", candidates: local),
+                           allowed: { true }) { XCTFail("Cache hit should be synchronous") }
+        XCTAssertEqual(fetchCount, 1)
+        XCTAssertTrue(slowSession.arrivedWithinFastWindow)
+        XCTAssertEqual(slowSession.suggestions.map(\.text), ["云词一", "云词二"])
+    }
+
+    func testPersonalPredictionStoreLearnsAndRanksByFrequency() {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PersonalPredictionStore(defaults: defaults)
+
+        store.recordTransition(from: "周末", to: "爬山")
+        store.recordTransition(from: "周末", to: "爬山")
+        // Casual co-occurrences (< 3) should not override built-in predictions yet.
+        XCTAssertEqual(store.predictions(after: "周末"), [])
+        store.recordTransition(from: "周末", to: "爬山")
+        store.recordTransition(from: "周末", to: "露营")
+        store.recordTransition(from: "周末", to: "露营")
+        store.recordTransition(from: "周末", to: "露营")
+        store.recordTransition(from: "周末", to: "露营")
+        store.recordTransition(from: "周末", to: "123") // ignored (non-ideographic)
+        store.recordTransition(from: "周末", to: "周末") // ignored (self-loop)
+
+        XCTAssertEqual(store.predictions(after: "周末"), ["露营", "爬山"])
+        // Suffix match works when committed phrase ends with learned context.
+        XCTAssertEqual(store.predictions(after: "这个周末"), ["露营", "爬山"])
+
+        // Persists across instances.
+        let reloaded = PersonalPredictionStore(defaults: defaults)
+        XCTAssertEqual(reloaded.predictions(after: "周末"), ["露营", "爬山"])
+        reloaded.clearAll()
+        XCTAssertEqual(reloaded.predictions(after: "周末"), [])
     }
 }

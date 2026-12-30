@@ -30,6 +30,8 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     override func viewDidLoad() {
+        let signpost = KeyboardPerfSignpost.begin("KeyboardViewDidLoad")
+        defer { KeyboardPerfSignpost.end("KeyboardViewDidLoad", signpost) }
         super.viewDidLoad()
 
         inputView?.allowsSelfSizing = true
@@ -47,6 +49,9 @@ final class KeyboardViewController: UIInputViewController {
         rootKeyboardView.onPreferredHeightChanged = { [weak self] in
             self?.updateKeyboardHeight()
         }
+        rootKeyboardView.onOpenAppSettings = { [weak self] in
+            self?.openAppSettings()
+        }
 
         view.addSubview(rootKeyboardView)
         NSLayoutConstraint.activate([
@@ -61,12 +66,46 @@ final class KeyboardViewController: UIInputViewController {
         hc.priority = UILayoutPriority(999)
         hc.isActive = true
         self.heightConstraint = hc
+
+        // Start warming up librime & offline dictionaries off the main thread immediately
+        // during viewDidLoad so the engine is ready before the keyboard slide-in finishes.
+        rootKeyboardView.activateEngineIfNeeded()
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleExtensionWillSuspend),
+            name: .NSExtensionHostWillResignActive,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleExtensionWillSuspend),
+            name: .NSExtensionHostDidEnterBackground,
+            object: nil
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func handleExtensionWillSuspend() {
+        HapticController.shared.keyboardWillDisappear()
+        ClipboardHub.stopIfInitialized()
+        rootKeyboardView.flushUserDictionaryNow()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         updateKeyboardHeight()
-        rootKeyboardView.syncPreferencesAndTheme()
+        // Do not read textDocumentProxy.documentIdentifier in viewWillAppear: UIKit's
+        // _UITextDocumentInterface._controllerState may not be initialized yet (SIGSEGV).
+        rootKeyboardView.syncPreferencesAndTheme(syncDocument: false)
+        HapticController.shared.keyboardWillAppear(
+            hapticsEnabled: preferences.enableHaptics,
+            soundEnabled: preferences.enableKeySound,
+            hasFullAccess: hasFullAccess
+        )
     }
 
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
@@ -75,14 +114,23 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        KeyboardPerfSignpost.emit("KeyboardDidAppear")
         setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
-        // Warm up librime asynchronously after first frame paints to avoid main-thread stall / white screen.
+        HapticController.shared.keyboardDidAppear(
+            hapticsEnabled: preferences.enableHaptics,
+            soundEnabled: preferences.enableKeySound,
+            hasFullAccess: hasFullAccess
+        )
+        rootKeyboardView.documentDidChange()
+        rootKeyboardView.checkClipboardForVerificationCode()
+        // Ensure warmup is active if mode changed between viewDidLoad and viewDidAppear.
         rootKeyboardView.activateEngineIfNeeded()
-        ClipboardHub.shared.start(fullAccess: hasFullAccess)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
-        ClipboardHub.shared.stop()
+        HapticController.shared.keyboardWillDisappear()
+        ClipboardHub.stopIfInitialized()
+        rootKeyboardView.flushUserDictionaryNow()
         rootKeyboardView.suspendLanguageModel()
         super.viewWillDisappear(animated)
     }
@@ -90,6 +138,7 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         rootKeyboardView.documentDidChange()
+        rootKeyboardView.checkClipboardForVerificationCode()
     }
 
     override func selectionDidChange(_ textInput: UITextInput?) {
@@ -106,6 +155,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
+        HapticController.shared.keyboardDidReceiveMemoryWarning()
         rootKeyboardView.handleMemoryWarning()
     }
 
@@ -133,5 +183,23 @@ final class KeyboardViewController: UIInputViewController {
             return max(196, baseHeight - 48)
         }
         return baseHeight
+    }
+
+    private func openAppSettings() {
+        guard let url = URL(string: "shuishui://settings") else { return }
+        // Release App Group SQLite handle before switching to the container app to avoid 0xdead10cc.
+        ClipboardHub.stopIfInitialized()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            var responder: UIResponder? = self
+            while let current = responder {
+                if let application = current as? UIApplication {
+                    application.open(url, options: [:], completionHandler: nil)
+                    return
+                }
+                responder = current.next
+            }
+            self.extensionContext?.open(url, completionHandler: nil)
+        }
     }
 }

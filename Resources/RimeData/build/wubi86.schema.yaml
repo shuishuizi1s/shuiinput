@@ -1,7 +1,18 @@
 __build_info:
-  rime_version: 1.16.1
+  rime_version: 1.18.0
+  timestamps:
+    default: 1798463171
+    default.custom: 0
+    wubi86.custom: 0
+    wubi86.schema: 1798463171
+emoji:
+  opencc_config: emoji.json
+  option_name: emoji
+  tips: none
 engine:
   filters:
+    - "simplifier@emoji"
+    - "simplifier@traditionalization"
     - uniquifier
   processors:
     - ascii_composer
@@ -43,6 +54,14 @@ switches:
     reset: 0
   - name: full_shape
     reset: 0
+  - name: emoji
+    reset: 1
+  - name: traditionalization
+    reset: 0
+traditionalization:
+  opencc_config: s2t.json
+  option_name: traditionalization
+  tips: none
 translator:
   dictionary: wubi86
   enable_charset_filter: true

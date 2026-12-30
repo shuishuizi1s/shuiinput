@@ -13,3 +13,17 @@ xcuserdata/
 *.dSYM.zip
 *.dSYM
 *.log
+
+# Large grammar model (>100MB GitHub limit); download from amzxyz/RIME-LMDG
+Resources/RimeData/wanxiang-lts-zh-hans.gram
+
+# Python environments & caches
+.venv
+.venv/
+__pycache__
+__pycache__/
+Scripts/T9Distill/work
+Scripts/ShuiNext/work
+
+
+

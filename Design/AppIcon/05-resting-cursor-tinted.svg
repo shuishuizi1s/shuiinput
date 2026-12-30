@@ -1,0 +1,27 @@
+<svg width="1024" height="1024" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1E1E1E"/>
+      <stop offset="100%" stop-color="#0A0A0A"/>
+    </linearGradient>
+    <mask id="cm">
+      <rect width="200" height="200" fill="black"/>
+      <circle cx="98" cy="64" r="39" fill="white"/>
+      <circle cx="115" cy="50" r="31" fill="black"/>
+    </mask>
+    <filter id="mblur" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5.5"/>
+    </filter>
+    <clipPath id="gclip">
+      <rect x="28" y="68" width="144" height="100" rx="28"/>
+    </clipPath>
+  </defs>
+  <rect width="200" height="200" fill="url(#bg)"/>
+  <rect width="200" height="200" fill="#E0E0E0" mask="url(#cm)"/>
+  <g clip-path="url(#gclip)">
+    <rect width="200" height="200" fill="#CFCFCF" opacity="0.35" mask="url(#cm)" filter="url(#mblur)"/>
+    <rect x="28" y="68" width="144" height="100" rx="28" fill="#FFFFFF" fill-opacity="0.14"/>
+  </g>
+  <rect x="28.75" y="68.75" width="142.5" height="98.5" rx="27.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="1.6"/>
+  <rect x="66" y="113" width="68" height="11" rx="5.5" fill="#FFFFFF"/>
+</svg>

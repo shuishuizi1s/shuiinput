@@ -249,12 +249,20 @@ final class ShuiShuiLogicTests: XCTestCase {
         XCTAssertEqual(ret?.rowSpan, 2)
         XCTAssertEqual(ret?.sfSymbolName, "return")
 
-        // Verify Space stretches across cols 1..3 (colSpan 3, no "选拼音")
+        // Verify Space is shortened to cols 1..2 with 中/英 on its right (col 3)
         let space = cells.first { $0.id == "t9.space" }
         XCTAssertEqual(space?.row, 3)
         XCTAssertEqual(space?.col, 1)
-        XCTAssertEqual(space?.colSpan, 3)
+        XCTAssertEqual(space?.colSpan, 2)
         XCTAssertEqual(space?.title, "空格")
+
+        let lang = cells.first { $0.id == "t9.lang" }
+        XCTAssertEqual(lang?.row, 3)
+        XCTAssertEqual(lang?.col, 3)
+        XCTAssertEqual(lang?.colSpan, 1)
+        XCTAssertEqual(lang?.title, "中/英")
+        XCTAssertEqual(lang?.isFunctionStyle, true)
+        XCTAssertEqual(lang?.action, .switchToEnglish)
     }
 
     func testNumberPadAlignsWithT9KeyPositions() {
@@ -299,16 +307,22 @@ final class ShuiShuiLogicTests: XCTestCase {
             XCTAssertEqual(cell.col, (idx % 3) + 1)
         }
 
-        // Bottom row: #@¥ at col 1, centered 0 at col 2, Space at col 3
+        // Bottom row: #@¥ at col 1, centered 0 at col 2, decimal dot at col 3; Space sits on right rail (row 1, col 4)
         let sym = num.first { $0.id == "num.sym" }
         let zero = num.first { $0.id == "num.0" }
+        let dot = num.first { $0.id == "num.dot" }
         let numSpace = num.first { $0.id == "num.space" }
         XCTAssertEqual(sym?.col, 1)
         XCTAssertEqual(sym?.title, "#@¥")
         XCTAssertEqual(zero?.col, 2)
         XCTAssertEqual(zero?.colSpan, 1)
-        XCTAssertEqual(numSpace?.col, 3)
-        XCTAssertEqual(numSpace?.colSpan, 1)
+        XCTAssertEqual(dot?.row, 3)
+        XCTAssertEqual(dot?.col, 3)
+        XCTAssertEqual(dot?.colSpan, 1)
+        XCTAssertEqual(dot?.isFunctionStyle, false)
+        XCTAssertEqual(numSpace?.row, 1)
+        XCTAssertEqual(numSpace?.col, 4)
+        XCTAssertEqual(numSpace?.isFunctionStyle, true)
     }
 
     // MARK: - PhraseClipboardStore
@@ -335,6 +349,7 @@ final class ShuiShuiLogicTests: XCTestCase {
         let prefs = PreferencesStore(defaults: suite)
 
         XCTAssertEqual(prefs.keyboardHeight, PreferencesStore.defaultKeyboardHeight)
+        XCTAssertEqual(PreferencesStore.defaultKeyboardHeight, 244)
 
         prefs.keyboardHeight = 100
         XCTAssertEqual(prefs.keyboardHeight, PreferencesStore.minKeyboardHeight)
@@ -344,6 +359,39 @@ final class ShuiShuiLogicTests: XCTestCase {
 
         prefs.keyboardHeight = 288
         XCTAssertEqual(prefs.keyboardHeight, 288)
+    }
+
+    func testPreferencesKeyboardHeightMigratesLegacyDefaultOnce() {
+        let legacySuite = UserDefaults(suiteName: "test.shuishui.prefs.legacy.\(UUID().uuidString)")!
+        legacySuite.set(264.0, forKey: "ss.keyboardHeight")
+        let legacyPrefs = PreferencesStore(defaults: legacySuite)
+        XCTAssertEqual(legacyPrefs.keyboardHeight, PreferencesStore.defaultKeyboardHeight)
+
+        // Explicit user changes after migration are preserved.
+        legacyPrefs.keyboardHeight = 264
+        XCTAssertEqual(legacyPrefs.keyboardHeight, 264)
+
+        // Non-default custom values are never overwritten by migration.
+        let customSuite = UserDefaults(suiteName: "test.shuishui.prefs.custom.\(UUID().uuidString)")!
+        customSuite.set(288.0, forKey: "ss.keyboardHeight")
+        let customPrefs = PreferencesStore(defaults: customSuite)
+        XCTAssertEqual(customPrefs.keyboardHeight, 288)
+    }
+
+    func testPreferencesCandidateFontSizeDefaultAndClamping() {
+        let suite = UserDefaults(suiteName: "test.shuishui.prefs.\(UUID().uuidString)")!
+        let prefs = PreferencesStore(defaults: suite)
+
+        XCTAssertEqual(prefs.candidateFontSize, PreferencesStore.defaultCandidateFontSize)
+
+        prefs.candidateFontSize = 8
+        XCTAssertEqual(prefs.candidateFontSize, PreferencesStore.minCandidateFontSize)
+
+        prefs.candidateFontSize = 40
+        XCTAssertEqual(prefs.candidateFontSize, PreferencesStore.maxCandidateFontSize)
+
+        prefs.candidateFontSize = 24
+        XCTAssertEqual(prefs.candidateFontSize, 24)
     }
 
     // MARK: - T9PinyinSession (Display Preedit, Sidebar Candidates, Lock & Advance, Smooth Backspace)
@@ -482,7 +530,9 @@ final class ShuiShuiLogicTests: XCTestCase {
     func testNeutralKeySurfacesMatchInputKeys() {
         for isDark in [false, true] {
             let theme = KeyboardThemeTokens.tokens(style: .nativePrecision, isDark: isDark)
-            XCTAssertEqual(theme.functionKeyBackground, theme.keyBackground)
+            XCTAssertFalse(theme.isPureFlat)
+            XCTAssertNotEqual(theme.functionKeyBackground, theme.keyBackground)
+            XCTAssertEqual(theme.toolbarIcon, theme.primaryText)
             XCTAssertEqual(theme.keyPressedBackground, theme.keyBackground)
             XCTAssertEqual(theme.popupBackground, theme.keyBackground)
         }
@@ -502,10 +552,26 @@ final class ShuiShuiLogicTests: XCTestCase {
         let suite = UserDefaults(suiteName: "test.shuishui.style.\(UUID().uuidString)")!
         let prefs = PreferencesStore(defaults: suite)
 
-        XCTAssertEqual(KeyboardVisualStyle.allCases, [.nativePrecision, .seamlessGrid])
+        XCTAssertEqual(
+            KeyboardVisualStyle.allCases,
+            [.nativePrecision, .nativeFlat, .seamlessGrid, .pureMono, .pianoBW, .titaniumMatte, .graphiteBraun]
+        )
         XCTAssertEqual(prefs.visualStyle, .nativePrecision)
         prefs.visualStyle = .seamlessGrid
         XCTAssertEqual(prefs.visualStyle, .seamlessGrid)
+        prefs.visualStyle = .pureMono
+        XCTAssertEqual(prefs.visualStyle, .pureMono)
+
+        for style in [KeyboardVisualStyle.nativeFlat, .pureMono, .pianoBW, .titaniumMatte, .graphiteBraun] {
+            for isDark in [false, true] {
+                let tokens = KeyboardThemeTokens.tokens(style: style, isDark: isDark)
+                XCTAssertTrue(tokens.isPureFlat)
+                XCTAssertFalse(tokens.isSeamlessGrid)
+                XCTAssertEqual(tokens.shadowOpacity, 0.0)
+                XCTAssertEqual(tokens.topHighlightAlpha, 0.0)
+                XCTAssertEqual(tokens.pressScale, 1.0)
+            }
+        }
 
         // Removed legacy style rawValue falls back to default nativePrecision.
         suite.set("sharpStudio", forKey: "ss.visualStyle")
@@ -570,5 +636,160 @@ final class ShuiShuiLogicTests: XCTestCase {
         for ch in allASCIIPunctuation {
             XCTAssertTrue(english.contains(String(ch)), "英文 category missing ASCII punctuation: \(ch)")
         }
+    }
+
+    // MARK: - Custom Theme Accent Color
+
+    func testAccentColorPreferencePersistenceAndDefaultReset() {
+        let suite = UserDefaults(suiteName: "test.shuishui.accent.\(UUID().uuidString)")!
+        let prefs = PreferencesStore(defaults: suite)
+
+        XCTAssertNil(prefs.accentColorHex)
+
+        prefs.accentColorHex = 0xFF453A
+        XCTAssertEqual(prefs.accentColorHex, 0xFF453A)
+
+        // Pure black (0x000000) is a valid custom color, distinct from nil
+        prefs.accentColorHex = 0x000000
+        XCTAssertEqual(prefs.accentColorHex, 0x000000)
+
+        // Default blue resets storage back to nil
+        prefs.accentColorHex = KeyboardThemeTokens.defaultAccentHex
+        XCTAssertNil(prefs.accentColorHex)
+    }
+
+    func testCustomAccentColorTokensAndContrast() {
+        let defaultTokens = KeyboardThemeTokens.tokens(style: .seamlessGrid, isDark: false, accentColorHex: nil)
+        XCTAssertEqual(defaultTokens.accentBackground.hexRGB, KeyboardThemeTokens.defaultAccentHex)
+        XCTAssertEqual(defaultTokens.accentText.hexRGB, 0xFFFFFF)
+
+        // Saturated red: white foreground, darkened pressed state
+        let redTokens = KeyboardThemeTokens.tokens(style: .seamlessGrid, isDark: false, accentColorHex: 0xFF453A)
+        XCTAssertEqual(redTokens.accentBackground.hexRGB, 0xFF453A)
+        XCTAssertEqual(redTokens.accentText.hexRGB, 0xFFFFFF)
+        XCTAssertLessThan(redTokens.accentPressedBackground.r, redTokens.accentBackground.r)
+
+        // Bright yellow: dark ink foreground for legibility
+        let yellowTokens = KeyboardThemeTokens.tokens(style: .nativePrecision, isDark: true, accentColorHex: 0xFFEE58)
+        XCTAssertEqual(yellowTokens.accentBackground.hexRGB, 0xFFEE58)
+        XCTAssertEqual(yellowTokens.accentText.hexRGB, 0x111317)
+
+        // Near-black: lightened pressed state so press feedback stays visible
+        let blackTokens = KeyboardThemeTokens.tokens(style: .seamlessGrid, isDark: true, accentColorHex: 0x050505)
+        XCTAssertEqual(blackTokens.accentBackground.hexRGB, 0x050505)
+        XCTAssertEqual(blackTokens.accentText.hexRGB, 0xFFFFFF)
+        XCTAssertGreaterThan(blackTokens.accentPressedBackground.r, blackTokens.accentBackground.r)
+    }
+
+    func testFeedbackStrengthAndVolumePreferences() throws {
+        let suite = "test.feedback.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let prefs = PreferencesStore(defaults: defaults)
+        XCTAssertTrue(prefs.enableHaptics)
+        XCTAssertEqual(prefs.hapticStrength, .medium)
+        XCTAssertFalse(prefs.enableKeySound)
+        XCTAssertEqual(prefs.keySoundVolume, PreferencesStore.defaultKeySoundVolume, accuracy: 0.0001)
+
+        prefs.hapticStrength = .heavy
+        prefs.enableHaptics = false
+        XCTAssertFalse(prefs.enableHaptics)
+        XCTAssertEqual(prefs.hapticStrength, .heavy)
+        XCTAssertEqual(HapticStrength.clamped(0), .light)
+        XCTAssertEqual(HapticStrength.clamped(99), .heavy)
+
+        prefs.keySoundVolume = 0.01
+        XCTAssertEqual(prefs.keySoundVolume, PreferencesStore.minKeySoundVolume, accuracy: 0.0001)
+        prefs.keySoundVolume = 2.5
+        XCTAssertEqual(prefs.keySoundVolume, PreferencesStore.maxKeySoundVolume, accuracy: 0.0001)
+        prefs.keySoundVolume = 0.4
+        prefs.enableKeySound = false
+        XCTAssertEqual(prefs.keySoundVolume, 0.4, accuracy: 0.0001)
+    }
+
+    func testPinyinNextKeyPredictorDynamicHitTargets() {
+        XCTAssertEqual(
+            PinyinNextKeyPredictor.preferredKeyIDs(for: "zh"),
+            ["qwerty.a", "qwerty.e", "qwerty.i", "qwerty.o", "qwerty.u"]
+        )
+        XCTAssertEqual(PinyinNextKeyPredictor.preferredKeyIDs(for: "zho"), ["qwerty.n", "qwerty.u"])
+        XCTAssertEqual(PinyinNextKeyPredictor.preferredKeyIDs(for: "zhon"), ["qwerty.g"])
+        XCTAssertEqual(PinyinNextKeyPredictor.preferredKeyIDs(for: "ni hao zh"), ["qwerty.a", "qwerty.e", "qwerty.i", "qwerty.o", "qwerty.u"])
+        XCTAssertEqual(PinyinNextKeyPredictor.preferredKeyIDs(for: "nihaozh"), ["qwerty.a", "qwerty.e", "qwerty.i", "qwerty.o", "qwerty.u"])
+        XCTAssertTrue(PinyinNextKeyPredictor.preferredKeyIDs(for: "ni").isEmpty)
+        XCTAssertTrue(PinyinNextKeyPredictor.preferredKeyIDs(for: "zhong").isEmpty)
+        XCTAssertTrue(PinyinNextKeyPredictor.preferredKeyIDs(for: "v").isEmpty)
+        XCTAssertTrue(PinyinNextKeyPredictor.preferredKeyIDs(for: "").isEmpty)
+    }
+
+    func testEnglishNextKeyPredictorDynamicHitTargets() {
+        XCTAssertEqual(EnglishNextKeyPredictor.preferredKeyIDs(for: "q"), ["qwerty.u"])
+        XCTAssertEqual(EnglishNextKeyPredictor.preferredKeyIDs(for: "qu"), ["qwerty.a", "qwerty.e", "qwerty.i", "qwerty.o"])
+        XCTAssertEqual(EnglishNextKeyPredictor.preferredKeyIDs(for: "tio"), ["qwerty.n"])
+        XCTAssertEqual(EnglishNextKeyPredictor.preferredKeyIDs(for: "hello th"), ["qwerty.e", "qwerty.a", "qwerty.i", "qwerty.o", "qwerty.r", "qwerty.u"])
+        XCTAssertTrue(EnglishNextKeyPredictor.preferredKeyIDs(for: "hello ").isEmpty)
+        XCTAssertTrue(EnglishNextKeyPredictor.preferredKeyIDs(for: "").isEmpty)
+    }
+
+    func testHitTestBiasEngineGuardZoneAndVerticalThumbBias() {
+        let engine = HitTestBiasEngine(maxSnapDistance: 14.0, biasBonusDistance: 3.0, guardPenaltyDistance: 4.0)
+        let rects = [
+            KeyHitRect(id: "qwerty.m", x: 200, y: 100, width: 32, height: 42),
+            KeyHitRect(id: "qwerty.return", x: 240, y: 100, width: 52, height: 42), // 8pt gap [232..240]
+            KeyHitRect(id: "qwerty.space", x: 100, y: 150, width: 140, height: 42), // 8pt vertical gap [142..150]
+        ]
+
+        // Touch in the gap closer to guarded return (x=237.5, 2.5pt from return, 5.5pt from m):
+        // guard penalty (+4pt) makes return effective distance 6.5pt > 5.5pt, so letter 'm' wins.
+        XCTAssertEqual(
+            engine.resolveKeyID(atX: 237.5, y: 120, in: rects, guardedKeyIDs: ["qwerty.return"]),
+            "qwerty.m"
+        )
+
+        // Direct tap inside guarded return still reliably hits return.
+        XCTAssertEqual(
+            engine.resolveKeyID(atX: 255, y: 120, in: rects, guardedKeyIDs: ["qwerty.return"]),
+            "qwerty.return"
+        )
+
+        // Vertical thumb bias (1.5pt upward) shifts a midpoint vertical gap tap (y=146.5) toward upper letter 'm'.
+        XCTAssertEqual(
+            engine.resolveKeyID(atX: 216, y: 146.5, in: rects, verticalThumbBias: 1.5),
+            "qwerty.m"
+        )
+
+        // Preferred key receives vertical expansion (1.5pt) in addition to horizontal expansion.
+        XCTAssertEqual(
+            engine.resolveKeyID(atX: 216, y: 143.0, in: rects, preferredKeyIDs: ["qwerty.m"]),
+            "qwerty.m"
+        )
+    }
+
+    func testPinyinSchemeAndOpenCCPreferences() throws {
+        let suite = "test.pinyin.opencc.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let prefs = PreferencesStore(defaults: defaults)
+        XCTAssertEqual(prefs.pinyinScheme, .full)
+        XCTAssertTrue(prefs.enableEmojiCandidates)
+        XCTAssertFalse(prefs.traditionalChinese)
+        XCTAssertTrue(prefs.enableSpaceTrackpad)
+
+        XCTAssertEqual(PinyinScheme.full.rimeSchemaID(correctionStrength: .standard), "shuishui_pinyin_smart")
+        XCTAssertEqual(PinyinScheme.flypy.rimeSchemaID(correctionStrength: .standard), "shuishui_double_flypy")
+        XCTAssertEqual(PinyinScheme.zrm.rimeSchemaID(correctionStrength: .off), "shuishui_double_zrm")
+        XCTAssertEqual(PinyinScheme.mspy.rimeSchemaID(correctionStrength: .conservative), "shuishui_double_mspy")
+        XCTAssertEqual(PinyinScheme.sogou.rimeSchemaID(correctionStrength: .enhanced), "shuishui_double_sogou")
+
+        prefs.pinyinScheme = .flypy
+        prefs.enableEmojiCandidates = false
+        prefs.traditionalChinese = true
+        prefs.enableSpaceTrackpad = false
+        XCTAssertEqual(prefs.pinyinScheme, .flypy)
+        XCTAssertFalse(prefs.enableEmojiCandidates)
+        XCTAssertTrue(prefs.traditionalChinese)
+        XCTAssertFalse(prefs.enableSpaceTrackpad)
     }
 }

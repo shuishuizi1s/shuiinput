@@ -6,6 +6,9 @@ public protocol InputEngineProtocol: AnyObject {
 
     func startIfNeeded()
     func selectSchema(_ schemaID: String) -> Bool
+    @discardableResult
+    func warmUpSchema(_ schemaID: String) -> Bool
+    func setOption(_ option: String, value: Bool)
     func processASCII(_ scalar: UInt32) -> CompositionState
     func replaceComposition(with asciiString: String) -> CompositionState
     func processBackspace() -> CompositionState
@@ -15,4 +18,15 @@ public protocol InputEngineProtocol: AnyObject {
     func clearComposition()
     func handleMemoryWarning()
     func syncUserDictionary()
+    func flushUserDictionaryIfNeeded()
+}
+
+public extension InputEngineProtocol {
+    func setOption(_ option: String, value: Bool) {}
+    func flushUserDictionaryIfNeeded() {}
+
+    @discardableResult
+    func warmUpSchema(_ schemaID: String) -> Bool {
+        selectSchema(schemaID)
+    }
 }

@@ -63,7 +63,9 @@ import SwiftUI
             Text(hub.enabled ? hub.localStatus : "自动收录已关闭")
               .font(.callout.weight(.medium))
             Spacer()
-            Button("同步设置") { settings = true }
+            Button("同步设置") {
+              NotificationCenter.default.post(name: MacIPC.localOpenSettingsClipboard, object: nil)
+            }
               .buttonStyle(.borderless)
               .font(.callout)
           }

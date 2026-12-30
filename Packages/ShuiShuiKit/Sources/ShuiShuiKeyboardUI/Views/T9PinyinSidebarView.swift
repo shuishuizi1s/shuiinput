@@ -2,16 +2,35 @@ import UIKit
 import ShuiShuiLogic
 
 /// Vertical scrollable candidate pinyin column replacing Col 0 in T9 mode while composing.
-/// Backed by GlassSurfaceView matching T9's exact outer corner radius, with concentric inset selection pills.
+/// Backed by GlassSurfaceView matching T9's exact outer corner radius, with recycled lightweight row views.
 @MainActor
 public final class T9PinyinSidebarView: UIView {
     public var onSelectSyllable: ((T9SyllableCandidate) -> Void)?
 
-    private let glassView = GlassSurfaceView()
+    private final class SidebarRow {
+        let container = UIView()
+        let button = UIButton(type: .custom)
+        let divider = UIView()
+
+        init(target: Any, action: Selector) {
+            button.titleLabel?.adjustsFontSizeToFitWidth = true
+            button.titleLabel?.minimumScaleFactor = 0.75
+            button.titleLabel?.lineBreakMode = .byClipping
+            button.addTarget(target, action: action, for: .touchUpInside)
+            container.addSubview(button)
+
+            divider.isUserInteractionEnabled = false
+            container.addSubview(divider)
+        }
+    }
+
+    private let glassView = GlassSurfaceView(usesLiveGlass: false)
     private let scrollView = SidebarScrollView()
-    private let stackView = UIStackView()
+    private let selectionPill = UIView()
+    private var rowPool: [SidebarRow] = []
     private var candidates: [T9SyllableCandidate] = []
     private var currentTheme: KeyboardThemeTokens = .light
+    private let itemHeight: CGFloat = 42
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -29,20 +48,10 @@ public final class T9PinyinSidebarView: UIView {
         scrollView.clipsToBounds = true
         addSubview(scrollView)
 
-        stackView.axis = .vertical
-        stackView.alignment = .fill
-        stackView.distribution = .fill
-        stackView.spacing = 0
-        stackView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.addSubview(stackView)
-
-        NSLayoutConstraint.activate([
-            stackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
-            stackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
-            stackView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
-            stackView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
-            stackView.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
-        ])
+        selectionPill.isUserInteractionEnabled = false
+        selectionPill.layer.cornerCurve = .continuous
+        selectionPill.isHidden = true
+        scrollView.addSubview(selectionPill)
     }
 
     @available(*, unavailable)
@@ -52,11 +61,16 @@ public final class T9PinyinSidebarView: UIView {
         super.layoutSubviews()
         glassView.frame = bounds
         scrollView.frame = bounds
+        layoutRows()
     }
 
-    public func update(candidates: [T9SyllableCandidate], theme: KeyboardThemeTokens) {
+    public func update(candidates: [T9SyllableCandidate], theme: KeyboardThemeTokens, animated: Bool = true) {
+        let prevPinyins = self.candidates.map(\.pinyin)
+        let nextPinyins = candidates.map(\.pinyin)
+        let pinyinsChanged = (prevPinyins != nextPinyins)
         let changed = (self.candidates != candidates)
-        let themeChanged = (self.currentTheme != theme)
+        let themeChanged = self.currentTheme != theme
+        let hadSelection = !selectionPill.isHidden && selectionPill.bounds.width > 0
         self.candidates = candidates
         self.currentTheme = theme
 
@@ -67,108 +81,123 @@ public final class T9PinyinSidebarView: UIView {
             style: .function,
             theme: theme,
             cornerRadius: radius,
-            gridEdges: theme.isSeamlessGrid ? [.right, .bottom] : []
+            gridEdges: theme.isSeamlessGrid ? [.right, .bottom] : [],
+            showsFlatFill: false // Each scrollable button paints its own area.
         )
 
         if changed {
-            rebuildItems()
-            scrollView.setContentOffset(.zero, animated: false)
-        } else if themeChanged {
-            restyleItems()
-        } else {
-            restyleItems()
+            syncRowPool()
+            if pinyinsChanged {
+                scrollView.setContentOffset(.zero, animated: false)
+            }
+        }
+        restyleItems()
+        let shouldAnimatePill = animated && hadSelection && !pinyinsChanged && !themeChanged
+            && !UIAccessibility.isReduceMotionEnabled && window != nil
+        layoutRows(animateSelectionPill: shouldAnimatePill)
+    }
+
+    private func syncRowPool() {
+        while rowPool.count < candidates.count {
+            let row = SidebarRow(target: self, action: #selector(handleButtonTap(_:)))
+            scrollView.addSubview(row.container)
+            rowPool.append(row)
+        }
+        for (idx, row) in rowPool.enumerated() {
+            if idx < candidates.count {
+                row.container.isHidden = false
+                row.button.tag = idx
+                row.button.setTitle(candidates[idx].pinyin, for: .normal)
+                row.button.accessibilityLabel = candidates[idx].pinyin
+            } else {
+                row.container.isHidden = true
+            }
         }
     }
 
-    private func rebuildItems() {
-        for view in stackView.arrangedSubviews {
-            stackView.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-
+    private func layoutRows(animateSelectionPill: Bool = false) {
+        let w = scrollView.bounds.width
         let inset = CGFloat(currentTheme.sidebarInset)
-        let itemHeight: CGFloat = 42
         let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 3.0
         let hairline = 1.0 / scale
-
-        for (idx, candidate) in candidates.enumerated() {
-            let row = UIView()
-            row.translatesAutoresizingMaskIntoConstraints = false
-            row.heightAnchor.constraint(equalToConstant: itemHeight).isActive = true
-
-            let pill = UIView()
-            pill.tag = 777
-            pill.isUserInteractionEnabled = false
-            pill.layer.cornerCurve = .continuous
-            pill.translatesAutoresizingMaskIntoConstraints = false
-            row.addSubview(pill)
-
-            let button = UIButton(type: .system)
-            button.tag = idx
-            button.setTitle(candidate.pinyin, for: .normal)
-            button.titleLabel?.adjustsFontSizeToFitWidth = true
-            button.titleLabel?.minimumScaleFactor = 0.75
-            button.titleLabel?.lineBreakMode = .byClipping
-            button.translatesAutoresizingMaskIntoConstraints = false
-            button.addTarget(self, action: #selector(handleButtonTap(_:)), for: .touchUpInside)
-            row.addSubview(button)
-
-            NSLayoutConstraint.activate([
-                pill.topAnchor.constraint(equalTo: row.topAnchor, constant: inset * 0.65),
-                pill.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -inset * 0.65),
-                pill.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: inset),
-                pill.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -inset),
-
-                button.topAnchor.constraint(equalTo: row.topAnchor),
-                button.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-                button.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-                button.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-            ])
-
-            if idx < candidates.count - 1 {
-                let divider = UIView()
-                divider.tag = 999
-                divider.isUserInteractionEnabled = false
-                divider.translatesAutoresizingMaskIntoConstraints = false
-                row.addSubview(divider)
-                NSLayoutConstraint.activate([
-                    divider.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 8),
-                    divider.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -8),
-                    divider.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-                    divider.heightAnchor.constraint(equalToConstant: hairline),
-                ])
-            }
-
-            stackView.addArrangedSubview(row)
+        for idx in 0..<candidates.count {
+            guard idx < rowPool.count else { break }
+            let row = rowPool[idx]
+            row.container.frame = CGRect(x: 0, y: CGFloat(idx) * itemHeight, width: w, height: itemHeight)
+            row.button.frame = row.container.bounds
+            row.divider.frame = CGRect(x: 8, y: itemHeight - hairline, width: max(0, w - 16), height: hairline)
         }
+        scrollView.contentSize = CGSize(width: w, height: CGFloat(candidates.count) * itemHeight)
 
-        restyleItems()
+        if let selectedIdx = candidates.firstIndex(where: \.isSelected), w > 0 {
+            let targetFrame = CGRect(
+                x: inset,
+                y: CGFloat(selectedIdx) * itemHeight + inset * 0.65,
+                width: max(0, w - inset * 2),
+                height: max(0, itemHeight - inset * 1.3)
+            )
+            selectionPill.isHidden = false
+            scrollView.sendSubviewToBack(selectionPill)
+            if animateSelectionPill && selectionPill.frame != targetFrame {
+                UIView.animate(
+                    withDuration: 0.18,
+                    delay: 0,
+                    usingSpringWithDamping: 0.86,
+                    initialSpringVelocity: 0.3,
+                    options: [.allowUserInteraction, .beginFromCurrentState]
+                ) {
+                    self.selectionPill.frame = targetFrame
+                }
+            } else {
+                selectionPill.layer.removeAllAnimations()
+                selectionPill.frame = targetFrame
+            }
+        } else {
+            selectionPill.layer.removeAllAnimations()
+            selectionPill.isHidden = true
+        }
     }
 
     private func restyleItems() {
         let pillRadius = CGFloat(currentTheme.sidebarPillCornerRadius)
-        for (idx, row) in stackView.arrangedSubviews.enumerated() {
-            guard candidates.indices.contains(idx) else { continue }
-            let candidate = candidates[idx]
-            let pill = row.viewWithTag(777)
-            pill?.layer.cornerRadius = pillRadius
+        let fill = currentTheme.controlUnderlay
+        let invertedFunctionSurface = !currentTheme.isSeamlessGrid && currentTheme.functionKeyText != currentTheme.primaryText
+        selectionPill.layer.cornerRadius = pillRadius
+        selectionPill.backgroundColor = invertedFunctionSurface
+            ? UIColor(currentTheme.functionKeyText)
+            : UIColor(currentTheme.accentBackground).withAlphaComponent(currentTheme.isDark ? 0.22 : 0.14)
 
-            if let button = row.subviews.first(where: { $0 is UIButton }) as? UIButton {
-                if candidate.isSelected {
-                    button.titleLabel?.font = .systemFont(ofSize: 15.5, weight: .semibold)
-                    button.setTitleColor(UIColor(currentTheme.accentBackground), for: .normal)
-                    pill?.backgroundColor = UIColor(currentTheme.accentBackground).withAlphaComponent(currentTheme.isDark ? 0.22 : 0.14)
+        for idx in 0..<candidates.count {
+            guard idx < rowPool.count else { break }
+            let row = rowPool[idx]
+            let candidate = candidates[idx]
+            row.button.backgroundColor = fill
+
+            if candidate.isSelected {
+                row.button.titleLabel?.font = .systemFont(ofSize: 15.5, weight: .semibold)
+                if invertedFunctionSurface {
+                    let fg = UIColor(currentTheme.functionKeyBackground)
+                    row.button.setTitleColor(fg, for: .normal)
+                    row.button.setTitleColor(fg.withAlphaComponent(0.72), for: .highlighted)
                 } else {
-                    button.titleLabel?.font = .systemFont(ofSize: 15.5, weight: .regular)
-                    button.setTitleColor(UIColor(currentTheme.primaryText), for: .normal)
-                    pill?.backgroundColor = .clear
+                    let fg = UIColor(currentTheme.accentBackground)
+                    row.button.setTitleColor(fg, for: .normal)
+                    row.button.setTitleColor(fg.withAlphaComponent(0.72), for: .highlighted)
                 }
+            } else {
+                row.button.titleLabel?.font = .systemFont(ofSize: 15.5, weight: .regular)
+                let normalColor = invertedFunctionSurface ? currentTheme.functionKeyText : currentTheme.primaryText
+                let fg = UIColor(normalColor)
+                row.button.setTitleColor(fg, for: .normal)
+                row.button.setTitleColor(fg.withAlphaComponent(0.55), for: .highlighted)
             }
-            if let divider = row.viewWithTag(999) {
-                let nextSelected = candidates.indices.contains(idx + 1) && candidates[idx + 1].isSelected
-                divider.isHidden = candidate.isSelected || nextSelected
-                divider.backgroundColor = UIColor(currentTheme.hairlineDivider)
-            }
+
+            let isLast = idx >= candidates.count - 1
+            let nextSelected = !isLast && candidates[idx + 1].isSelected
+            row.divider.isHidden = isLast || candidate.isSelected || nextSelected
+            row.divider.backgroundColor = invertedFunctionSurface
+                ? UIColor(currentTheme.functionKeyText).withAlphaComponent(0.22)
+                : UIColor(currentTheme.hairlineDivider)
         }
     }
 

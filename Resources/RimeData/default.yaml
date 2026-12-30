@@ -7,6 +7,10 @@ schema_list:
   - schema: wubi86
   - schema: shuishui_pinyin_typo
   - schema: shuishui_pinyin_smart
+  - schema: shuishui_double_flypy
+  - schema: shuishui_double_zrm
+  - schema: shuishui_double_mspy
+  - schema: shuishui_double_sogou
 
 menu:
   page_size: 20

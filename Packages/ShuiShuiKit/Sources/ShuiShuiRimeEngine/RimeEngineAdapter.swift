@@ -13,6 +13,8 @@ public final class RimeEngineAdapter: InputEngineProtocol {
     private let bundle: Bundle
     private let fullMaintenanceOnStart: Bool
     private let lock = NSLock()
+    private var primedSchemas: Set<String> = []
+    private var hasDirtyUserDict = false
 
     public init(
         bundle: Bundle = .main,
@@ -77,6 +79,28 @@ public final class RimeEngineAdapter: InputEngineProtocol {
             runMaintenance: true
         )
         preferences.rimeDeployedVersion = RimeDataProvisioner.currentBundleVersion
+        primedSchemas.removeAll()
+    }
+
+    @discardableResult
+    public func warmUpSchema(_ schemaID: String) -> Bool {
+        startIfNeeded()
+        lock.lock()
+        defer { lock.unlock() }
+        guard bridge.isStarted else { return false }
+        let ok = bridge.selectSchema(schemaID)
+        if ok {
+            applyConfiguredOptionsLocked()
+            if !primedSchemas.contains(schemaID) {
+                // Fault in mmap'd prism/table/grammar pages and LevelDB caches off the main thread
+                // so the user's first keystroke doesn't pay cold page-fault latency.
+                let probeKey: Int32 = (schemaID == InputMode.t9.rimeSchemaID) ? 0x32 : 0x61
+                _ = bridge.processKeyCode(probeKey, mask: 0, candidateLimit: 1)
+                bridge.clearComposition()
+                primedSchemas.insert(schemaID)
+            }
+        }
+        return ok
     }
 
     @discardableResult
@@ -85,7 +109,23 @@ public final class RimeEngineAdapter: InputEngineProtocol {
         lock.lock()
         defer { lock.unlock() }
         guard bridge.isStarted else { return false }
-        return bridge.selectSchema(schemaID)
+        let ok = bridge.selectSchema(schemaID)
+        if ok {
+            applyConfiguredOptionsLocked()
+        }
+        return ok
+    }
+
+    public func setOption(_ option: String, value: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard bridge.isStarted else { return }
+        bridge.setOption(option, value: value)
+    }
+
+    private func applyConfiguredOptionsLocked() {
+        bridge.setOption("emoji", value: preferences.enableEmojiCandidates)
+        bridge.setOption("traditionalization", value: preferences.traditionalChinese)
     }
 
     public func processASCII(_ scalar: UInt32) -> CompositionState {
@@ -143,6 +183,9 @@ public final class RimeEngineAdapter: InputEngineProtocol {
         defer { lock.unlock() }
         guard bridge.isStarted, index >= 0 else { return .empty }
         let snap = bridge.selectCandidate(at: UInt(index), candidateLimit: Self.defaultPageLimit)
+        if let committed = snap.committedText, !committed.isEmpty {
+            hasDirtyUserDict = true
+        }
         return mapSnapshot(snap)
     }
 
@@ -159,7 +202,11 @@ public final class RimeEngineAdapter: InputEngineProtocol {
         lock.lock()
         defer { lock.unlock() }
         guard bridge.isStarted else { return nil }
-        return bridge.commitComposition()
+        let committed = bridge.commitComposition()
+        if let committed, !committed.isEmpty {
+            hasDirtyUserDict = true
+        }
+        return committed
     }
 
     public func clearComposition() {
@@ -172,7 +219,12 @@ public final class RimeEngineAdapter: InputEngineProtocol {
     public func handleMemoryWarning() {
         lock.lock()
         defer { lock.unlock() }
+        primedSchemas.removeAll()
         guard bridge.isStarted else { return }
+        if hasDirtyUserDict {
+            bridge.syncUserData()
+            hasDirtyUserDict = false
+        }
         bridge.cleanupSessionForMemoryPressure()
     }
 
@@ -182,6 +234,15 @@ public final class RimeEngineAdapter: InputEngineProtocol {
         applyPendingUserDictionaryResetLocked()
         guard bridge.isStarted else { return }
         bridge.syncUserData()
+        hasDirtyUserDict = false
+    }
+
+    public func flushUserDictionaryIfNeeded() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard bridge.isStarted, hasDirtyUserDict else { return }
+        bridge.syncUserData()
+        hasDirtyUserDict = false
     }
 
     private func applyPendingUserDictionaryResetLocked() {

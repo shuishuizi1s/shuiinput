@@ -132,34 +132,34 @@ public enum LayoutDefinitions {
 
     public static let qwertyRows: [[QwertyKeySpec]] = [
         [
-            QwertyKeySpec(letter: "q", flickPunctuation: "，", wubiHint: "金"),
-            QwertyKeySpec(letter: "w", flickPunctuation: "。", wubiHint: "人"),
-            QwertyKeySpec(letter: "e", flickPunctuation: "？", wubiHint: "月"),
-            QwertyKeySpec(letter: "r", flickPunctuation: "！", wubiHint: "白"),
-            QwertyKeySpec(letter: "t", flickPunctuation: "、", wubiHint: "禾"),
-            QwertyKeySpec(letter: "y", flickPunctuation: "：", wubiHint: "言"),
-            QwertyKeySpec(letter: "u", flickPunctuation: "；", wubiHint: "立"),
-            QwertyKeySpec(letter: "i", flickPunctuation: "“", wubiHint: "水"),
-            QwertyKeySpec(letter: "o", flickPunctuation: "”", wubiHint: "火"),
-            QwertyKeySpec(letter: "p", flickPunctuation: "—", wubiHint: "之"),
+            QwertyKeySpec(letter: "q", flickPunctuation: "1", wubiHint: "金"),
+            QwertyKeySpec(letter: "w", flickPunctuation: "2", wubiHint: "人"),
+            QwertyKeySpec(letter: "e", flickPunctuation: "3", wubiHint: "月"),
+            QwertyKeySpec(letter: "r", flickPunctuation: "4", wubiHint: "白"),
+            QwertyKeySpec(letter: "t", flickPunctuation: "5", wubiHint: "禾"),
+            QwertyKeySpec(letter: "y", flickPunctuation: "6", wubiHint: "言"),
+            QwertyKeySpec(letter: "u", flickPunctuation: "7", wubiHint: "立"),
+            QwertyKeySpec(letter: "i", flickPunctuation: "8", wubiHint: "水"),
+            QwertyKeySpec(letter: "o", flickPunctuation: "9", wubiHint: "火"),
+            QwertyKeySpec(letter: "p", flickPunctuation: "0", wubiHint: "之"),
         ],
         [
             QwertyKeySpec(letter: "a", flickPunctuation: "@", wubiHint: "工"),
             QwertyKeySpec(letter: "s", flickPunctuation: "#", wubiHint: "木"),
-            QwertyKeySpec(letter: "d", flickPunctuation: "(", wubiHint: "大"),
-            QwertyKeySpec(letter: "f", flickPunctuation: ")", wubiHint: "土"),
-            QwertyKeySpec(letter: "g", flickPunctuation: "（", wubiHint: "王"),
-            QwertyKeySpec(letter: "h", flickPunctuation: "）", wubiHint: "目"),
-            QwertyKeySpec(letter: "j", flickPunctuation: "「", wubiHint: "日"),
-            QwertyKeySpec(letter: "k", flickPunctuation: "」", wubiHint: "口"),
-            QwertyKeySpec(letter: "l", flickPunctuation: "…", wubiHint: "田"),
+            QwertyKeySpec(letter: "d", flickPunctuation: "~", wubiHint: "大"),
+            QwertyKeySpec(letter: "f", flickPunctuation: "（", wubiHint: "土"),
+            QwertyKeySpec(letter: "g", flickPunctuation: "）", wubiHint: "王"),
+            QwertyKeySpec(letter: "h", flickPunctuation: "：", wubiHint: "目"),
+            QwertyKeySpec(letter: "j", flickPunctuation: "；", wubiHint: "日"),
+            QwertyKeySpec(letter: "k", flickPunctuation: "“", wubiHint: "口"),
+            QwertyKeySpec(letter: "l", flickPunctuation: "”", wubiHint: "田"),
         ],
         [
-            QwertyKeySpec(letter: "z", flickPunctuation: "~", wubiHint: "键"),
-            QwertyKeySpec(letter: "x", flickPunctuation: "-", wubiHint: "纟"),
-            QwertyKeySpec(letter: "c", flickPunctuation: "_", wubiHint: "又"),
-            QwertyKeySpec(letter: "v", flickPunctuation: "/", wubiHint: "女"),
-            QwertyKeySpec(letter: "b", flickPunctuation: "·", wubiHint: "子"),
+            QwertyKeySpec(letter: "z", flickPunctuation: "、", wubiHint: "键"),
+            QwertyKeySpec(letter: "x", flickPunctuation: "，", wubiHint: "纟"),
+            QwertyKeySpec(letter: "c", flickPunctuation: "。", wubiHint: "又"),
+            QwertyKeySpec(letter: "v", flickPunctuation: "？", wubiHint: "女"),
+            QwertyKeySpec(letter: "b", flickPunctuation: "！", wubiHint: "子"),
             QwertyKeySpec(letter: "n", flickPunctuation: "《", wubiHint: "已"),
             QwertyKeySpec(letter: "m", flickPunctuation: "》", wubiHint: "山"),
         ]
@@ -167,7 +167,7 @@ public enum LayoutDefinitions {
 
     /// Exact iOS 26 5-column x 4-row customized T9 layout:
     /// - Col 0: 123 / #@¥ / ABC / smile icon
-    /// - Col 1-3: ,。?! (multi-tap), ABC..WXYZ, bottom row stretched Space (colSpan 3)
+    /// - Col 1-3: ,。?! (multi-tap), ABC..WXYZ, bottom row Space + 中/英 (aligned with QWERTY 中/英)
     /// - Col 4: Delete / 分词 / double-height Return (rowSpan 2)
     public static let t9Cells: [T9CellSpec] = [
         // Row 0
@@ -191,15 +191,16 @@ public enum LayoutDefinitions {
         T9CellSpec(id: "t9.9", title: "WXYZ", row: 2, col: 3, action: .digit("9", label: "WXYZ")),
         T9CellSpec(id: "t9.ret", sfSymbolName: "return", row: 2, col: 4, rowSpan: 2, isFunctionStyle: true, action: .returnKey),
 
-        // Row 3 (Space spans cols 1..3 replacing "选拼音")
+        // Row 3 (Space shortened with 中/英 on its right, aligned with QWERTY's 中/英)
         T9CellSpec(id: "t9.emoji", sfSymbolName: "face.smiling", row: 3, col: 0, isFunctionStyle: true, action: .openEmoji),
-        T9CellSpec(id: "t9.space", title: "空格", row: 3, col: 1, colSpan: 3, action: .space),
+        T9CellSpec(id: "t9.space", title: "空格", row: 3, col: 1, colSpan: 2, action: .space),
+        T9CellSpec(id: "t9.lang", title: "中/英", row: 3, col: 3, isFunctionStyle: true, action: .switchToEnglish),
     ]
 
     /// Unified 5-column x 4-row Number Pad aligned with T9:
     /// - Col 0: 返回 (top-left, aligns with T9 `123`) / + / - / /
-    /// - Col 1-3: 1..9 in standard 3x3 grid, bottom row 0 (col 1, colSpan 1) + 空格 (col 2..3, colSpan 2)
-    /// - Col 4: Delete / . / double-height Return (rowSpan 2) — identical to T9
+    /// - Col 1-3: 1..9 in standard 3x3 grid, bottom row `#@¥` (col 1) + `0` (col 2) + `.` (col 3)
+    /// - Col 4: Delete / 空格 / double-height Return (rowSpan 2) — identical right rail structure to T9
     public static let numberPadCells: [NumberPadCellSpec] = [
         // Row 0
         NumberPadCellSpec(id: "num.back", title: "返回", row: 0, col: 0, isFunctionStyle: true, action: .close),
@@ -213,7 +214,7 @@ public enum LayoutDefinitions {
         NumberPadCellSpec(id: "num.4", title: "4", row: 1, col: 1, action: .insert("4")),
         NumberPadCellSpec(id: "num.5", title: "5", row: 1, col: 2, action: .insert("5")),
         NumberPadCellSpec(id: "num.6", title: "6", row: 1, col: 3, action: .insert("6")),
-        NumberPadCellSpec(id: "num.dot", title: ".", row: 1, col: 4, isFunctionStyle: true, action: .insert(".")),
+        NumberPadCellSpec(id: "num.space", title: "空格", row: 1, col: 4, isFunctionStyle: true, action: .space),
 
         // Row 2
         NumberPadCellSpec(id: "num.minus", title: "-", row: 2, col: 0, isFunctionStyle: true, action: .insert("-")),
@@ -226,7 +227,7 @@ public enum LayoutDefinitions {
         NumberPadCellSpec(id: "num.slash", title: "/", row: 3, col: 0, isFunctionStyle: true, action: .insert("/")),
         NumberPadCellSpec(id: "num.sym", title: "#@¥", row: 3, col: 1, isFunctionStyle: true, action: .openSymbols),
         NumberPadCellSpec(id: "num.0", title: "0", row: 3, col: 2, colSpan: 1, action: .insert("0")),
-        NumberPadCellSpec(id: "num.space", title: "空格", row: 3, col: 3, colSpan: 1, action: .space),
+        NumberPadCellSpec(id: "num.dot", title: ".", row: 3, col: 3, colSpan: 1, action: .insert(".")),
     ]
 
     public static let emojiCategories: [SymbolCategory] = [

@@ -10,6 +10,10 @@ switches:
     reset: 0
   - name: full_shape
     reset: 0
+  - name: emoji
+    reset: 1
+  - name: traditionalization
+    reset: 0
 
 engine:
   processors:
@@ -31,7 +35,19 @@ engine:
     - punct_translator
     - script_translator
   filters:
+    - simplifier@emoji
+    - simplifier@traditionalization
     - uniquifier
+
+emoji:
+  opencc_config: emoji.json
+  option_name: emoji
+  tips: none
+
+traditionalization:
+  opencc_config: s2t.json
+  option_name: traditionalization
+  tips: none
 
 speller:
   alphabet: zyxwvutsrqponmlkjihgfedcba
@@ -52,10 +68,22 @@ translator:
   enable_user_dict: true
   enable_sentence: true
   enable_completion: true
+  contextual_suggestions: true
+  max_homophones: 7
+  max_homographs: 7
   preedit_format:
     - xform/([nl])v/$1ü/
     - xform/([nl])ue/$1üe/
     - xform/([jqxy])v/$1u/
+
+grammar:
+  language: wanxiang-lts-zh-hans
+  collocation_max_length: 5
+  collocation_min_length: 2
+  collocation_penalty: -12
+  non_collocation_penalty: -12
+  weak_collocation_penalty: -24
+  rear_penalty: -18
 
 punctuator:
   import_preset: default

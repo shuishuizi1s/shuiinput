@@ -14,7 +14,7 @@
 		22F65AA1F4C87149DBDDBA00 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD69F726934A4C781EF3B4E2 /* KeyboardViewController.swift */; };
 		453FEEF487545C0C4F948CE5 /* ShuiShuiInputApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E0992B86E05851E68B809F0 /* ShuiShuiInputApp.swift */; };
 		6BFF39293031AD724AC3234A /* ShuiShuiKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 13E073E5F8685B1BC8066191 /* ShuiShuiKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		9788771FDE0B36848F8AC443 /* RimeData in Resources */ = {isa = PBXBuildFile; fileRef = C2C10F8D07CE7F028A3F866B /* RimeData */; };
+		9788771FDE0B36848F8AC443 /* RimeDataIOS in Resources */ = {isa = PBXBuildFile; fileRef = C2C10F8D07CE7F028A3F866B /* RimeDataIOS */; };
 		583388F32634BA54C690E06A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CC37CAA6343FD5353CFC8556 /* Assets.xcassets */; };
 		C0C20A9B2CB7A5EBE90309C2 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E69328ACA392FB83404A3D37 /* ContentView.swift */; };
 		DC0C8C9107982F44F3EDB597 /* ShuiShuiKeyboardUI in Frameworks */ = {isa = PBXBuildFile; productRef = 291963E23C03137FA569798F /* ShuiShuiKeyboardUI */; };
@@ -56,7 +56,7 @@
 		4CB972E251C3552E70F447B3 /* ShuiShuiInputApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ShuiShuiInputApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		884DA3EC467CFFC8F20D15EF /* ShuiShuiKeyboard.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ShuiShuiKeyboard.entitlements; sourceTree = "<group>"; };
 		9E0992B86E05851E68B809F0 /* ShuiShuiInputApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShuiShuiInputApp.swift; sourceTree = "<group>"; };
-		C2C10F8D07CE7F028A3F866B /* RimeData */ = {isa = PBXFileReference; lastKnownFileType = folder; path = RimeData; sourceTree = "<group>"; };
+		C2C10F8D07CE7F028A3F866B /* RimeDataIOS */ = {isa = PBXFileReference; lastKnownFileType = folder; path = RimeDataIOS; sourceTree = "<group>"; };
 		CD69F726934A4C781EF3B4E2 /* KeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardViewController.swift; sourceTree = "<group>"; };
 		D5644300FBDFDAC4364127BA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		E69328ACA392FB83404A3D37 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
@@ -112,7 +112,7 @@
 		6B0D97FCCC2933BFE90D410F /* Resources */ = {
 			isa = PBXGroup;
 			children = (
-				C2C10F8D07CE7F028A3F866B /* RimeData */,
+				C2C10F8D07CE7F028A3F866B /* RimeDataIOS */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -224,7 +224,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				9788771FDE0B36848F8AC443 /* RimeData in Resources */,
+				9788771FDE0B36848F8AC443 /* RimeDataIOS in Resources */,
 				583388F32634BA54C690E06A /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

@@ -20,6 +20,9 @@ public struct EnglishCorrectionSession {
 
     public init() {}
 
+    /// Only these states can consume a delimiter or change a backspace into an undo.
+    public var hasPendingEdit: Bool { !typed.isEmpty || undo != nil }
+
     public mutating func record(letter: String, in document: UUID, touch: LetterTouch? = nil) {
         if documentID != document || undo != nil { self = Self() }
         documentID = document

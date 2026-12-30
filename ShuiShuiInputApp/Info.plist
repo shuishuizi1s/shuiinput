@@ -4,6 +4,8 @@
 <dict>
     <key>NSCameraUsageDescription</key>
     <string>扫描自己 Mac 上的睡睡配对二维码，在本机识别并建立剪贴板直连。</string>
+    <key>NSContactsUsageDescription</key>
+    <string>仅在本机读取联系人姓名并生成离线输入法词库，不会上传任何通讯录信息。</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>发现配对的 Mac，通过加密连接同步文字、链接和图片。</string>
     <key>NSBonjourServices</key>
@@ -30,6 +32,19 @@
 	<string>1.0.5</string>
 	<key>CFBundleVersion</key>
 	<string>2</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.shuishui.input</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>shuishui</string>
+			</array>
+		</dict>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

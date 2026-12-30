@@ -24,32 +24,73 @@ enum PairingKey {
     return Data(
       stride(from: 0, to: 32, by: 2).compactMap { UInt8(s.dropFirst($0).prefix(2), radix: 16) })
   }
-  private static var query: [String: Any] {
-    var q: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: "com.shuishui.input.direct.v1", kSecAttrAccount as String: "mac",
-    ]
-    #if os(iOS)
-      q[kSecAttrAccessGroup as String] = ShuiShuiAppGroup.suiteName
-    #endif
-    return q
-  }
-  static func get() -> Data? {
-    var q = query
-    q[kSecReturnData as String] = true
-    var value: CFTypeRef?
-    guard SecItemCopyMatching(q as CFDictionary, &value) == errSecSuccess else { return nil }
-    return value as? Data
-  }
-  static func save(_ key: Data?) -> Bool {
-    let status = SecItemDelete(query as CFDictionary)
-    guard status == errSecSuccess || status == errSecItemNotFound else { return false }
-    guard let key else { return true }
-    var q = query
-    q[kSecValueData as String] = key
-    q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-    return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
-  }
+  #if os(macOS)
+    static var defaultFileURL: URL {
+      FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("ShuiShuiInput", isDirectory: true)
+        .appendingPathComponent("pairing.key")
+    }
+    static func get(from url: URL = defaultFileURL) -> Data? {
+      guard let data = try? Data(contentsOf: url), data.count == 16 else { return nil }
+      return data
+    }
+    static func save(_ key: Data?, to url: URL = defaultFileURL) -> Bool {
+      let fm = FileManager.default
+      guard let key else {
+        guard fm.fileExists(atPath: url.path) else { return true }
+        return (try? fm.removeItem(at: url)) != nil
+      }
+      guard key.count == 16 else { return false }
+      let dir = url.deletingLastPathComponent()
+      do {
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+      } catch {
+        return false
+      }
+      let tempURL = dir.appendingPathComponent(".pairing.\(UUID().uuidString).tmp")
+      guard fm.createFile(
+        atPath: tempURL.path, contents: key,
+        attributes: [.posixPermissions: NSNumber(value: Int16(0o600))]
+      ) else { return false }
+      do {
+        if fm.fileExists(atPath: url.path) {
+          _ = try fm.replaceItemAt(url, withItemAt: tempURL)
+        } else {
+          try fm.moveItem(at: tempURL, to: url)
+        }
+        try fm.setAttributes([.posixPermissions: NSNumber(value: Int16(0o600))], ofItemAtPath: url.path)
+        return true
+      } catch {
+        try? fm.removeItem(at: tempURL)
+        return false
+      }
+    }
+  #else
+    private static var query: [String: Any] {
+      [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "com.shuishui.input.direct.v1",
+        kSecAttrAccount as String: "mac",
+        kSecAttrAccessGroup as String: ShuiShuiAppGroup.suiteName,
+      ]
+    }
+    static func get() -> Data? {
+      var q = query
+      q[kSecReturnData as String] = true
+      var value: CFTypeRef?
+      guard SecItemCopyMatching(q as CFDictionary, &value) == errSecSuccess else { return nil }
+      return value as? Data
+    }
+    static func save(_ key: Data?) -> Bool {
+      let status = SecItemDelete(query as CFDictionary)
+      guard status == errSecSuccess || status == errSecItemNotFound else { return false }
+      guard let key else { return true }
+      var q = query
+      q[kSecValueData as String] = key
+      q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+      return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+    }
+  #endif
 }
 
 enum ClipPacket: Codable {

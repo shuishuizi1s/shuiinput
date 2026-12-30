@@ -62,6 +62,30 @@ final class ClipboardTests: XCTestCase {
     XCTAssertNil(PairingKey.parse("123456"))
   }
   #if os(macOS)
+    func testMacPairingKeyFileStorage() throws {
+      let keyURL = temp.appendingPathComponent("ShuiShuiInput/pairing.key")
+      XCTAssertNil(PairingKey.get(from: keyURL))
+
+      let first = try XCTUnwrap(PairingKey.make())
+      XCTAssertTrue(PairingKey.save(first, to: keyURL))
+      XCTAssertEqual(PairingKey.get(from: keyURL), first)
+
+      let attrs = try FileManager.default.attributesOfItem(atPath: keyURL.path)
+      let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+      XCTAssertEqual(perms, 0o600)
+
+      let second = try XCTUnwrap(PairingKey.make())
+      XCTAssertTrue(PairingKey.save(second, to: keyURL))
+      XCTAssertEqual(PairingKey.get(from: keyURL), second)
+
+      XCTAssertFalse(PairingKey.save(Data([1, 2, 3]), to: keyURL))
+      XCTAssertEqual(PairingKey.get(from: keyURL), second)
+
+      XCTAssertTrue(PairingKey.save(nil, to: keyURL))
+      XCTAssertNil(PairingKey.get(from: keyURL))
+      XCTAssertTrue(PairingKey.save(nil, to: keyURL))
+    }
+
     func testPairingQRRoundTrip() throws {
       let code = PairingKey.format(try XCTUnwrap(PairingKey.make()))
       let image = try XCTUnwrap(PairingKey.qrImage(code))
@@ -198,6 +222,13 @@ final class ClipboardTests: XCTestCase {
       x.setString("confidential", forType: .string)
       left.capture()
       XCTAssertEqual(left.items.count, 1)
+      x.clearContents()
+      x.setData(Data(), forType: .init("com.apple.is-remote-clipboard"))
+      x.setString("from-handoff", forType: .string)
+      left.capture()
+      XCTAssertEqual(left.items.count, 1)
+      left.capture(manual: true)
+      XCTAssertEqual(left.items.first?.text, "from-handoff")
     }
     @MainActor func testLoopback() async throws {
       try await loopback(matching: true)

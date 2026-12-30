@@ -41,6 +41,38 @@ public enum InputMode: String, CaseIterable, Codable, Sendable {
     }
 }
 
+public enum PinyinScheme: String, CaseIterable, Codable, Sendable {
+    case full
+    case flypy
+    case zrm
+    case mspy
+    case sogou
+
+    public var displayName: String {
+        switch self {
+        case .full: return "全拼"
+        case .flypy: return "小鹤双拼"
+        case .zrm: return "自然码双拼"
+        case .mspy: return "微软双拼"
+        case .sogou: return "搜狗双拼"
+        }
+    }
+
+    public var isDoublePinyin: Bool {
+        self != .full
+    }
+
+    public func rimeSchemaID(correctionStrength: CorrectionStrength) -> String {
+        switch self {
+        case .full: return correctionStrength.pinyinSchema
+        case .flypy: return "shuishui_double_flypy"
+        case .zrm: return "shuishui_double_zrm"
+        case .mspy: return "shuishui_double_mspy"
+        case .sogou: return "shuishui_double_sogou"
+        }
+    }
+}
+
 public struct Candidate: Equatable, Hashable, Sendable {
     public let index: Int
     public let text: String

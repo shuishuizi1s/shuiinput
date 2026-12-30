@@ -79,10 +79,15 @@ final class ClipStore {
   let defaults: UserDefaults
   let device: UUID
   private var db: OpaquePointer?
+  private let dbPath: String
+  private var schemaReady = false
+  private var inTransaction = false
+  private let closeWhenIdle = Bundle.main.bundleURL.pathExtension == "appex"
   private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
   init(root: URL, defaults: UserDefaults) {
     self.root = root
     self.defaults = defaults
+    self.dbPath = root.appendingPathComponent("clips.sqlite").path
     let id = defaults.string(forKey: "clips.device").flatMap(UUID.init(uuidString:)) ?? UUID()
     device = id
     defaults.set(id.uuidString, forKey: "clips.device")
@@ -92,19 +97,7 @@ final class ClipStore {
     var flags = URLResourceValues()
     flags.isExcludedFromBackup = true
     try? folder.setResourceValues(flags)
-    guard sqlite3_open(root.appendingPathComponent("clips.sqlite").path, &db) == SQLITE_OK else {
-      return
-    }
-    sqlite3_busy_timeout(db, 250)
-    sqlite3_exec(
-      db,
-      """
-      PRAGMA journal_mode=WAL;
-      PRAGMA secure_delete=ON;
-      CREATE TABLE IF NOT EXISTS clips(id TEXT PRIMARY KEY, stamp REAL, digest BLOB, body BLOB, pin INTEGER, pending INTEGER, shared INTEGER);
-      CREATE INDEX IF NOT EXISTS recent ON clips(stamp DESC);
-      CREATE TABLE IF NOT EXISTS removed(id TEXT PRIMARY KEY);
-      """, nil, nil, nil)
+    guard openIfNeeded() != nil else { return }
     if let old = defaults.stringArray(forKey: "ss.local.clipboard"), !old.isEmpty {
       var complete = true
       for (i, s) in old.enumerated().reversed() where !s.isEmpty {
@@ -115,13 +108,54 @@ final class ClipStore {
       }
       if complete { defaults.removeObject(forKey: "ss.local.clipboard") }
     }
+    closeIfIdle()
   }
-  deinit { sqlite3_close(db) }
+  deinit { close() }
+  func close() {
+    inTransaction = false
+    guard let handle = db else { return }
+    sqlite3_close(handle)
+    db = nil
+  }
+  private func closeIfIdle() {
+    if closeWhenIdle && !inTransaction {
+      close()
+    }
+  }
+  @discardableResult
+  private func openIfNeeded() -> OpaquePointer? {
+    if let handle = db { return handle }
+    var handle: OpaquePointer?
+    guard sqlite3_open(dbPath, &handle) == SQLITE_OK, let handle else {
+      if let handle { sqlite3_close(handle) }
+      return nil
+    }
+    db = handle
+    sqlite3_busy_timeout(handle, 250)
+    // Use DELETE journal mode (never WAL) in the App Group shared container so no
+    // persistent `-shm` POSIX lock is held across suspension (avoids iOS 0xdead10cc).
+    let setupSQL = schemaReady
+      ? """
+        PRAGMA journal_mode=DELETE;
+        PRAGMA secure_delete=ON;
+        """
+      : """
+        PRAGMA journal_mode=DELETE;
+        PRAGMA secure_delete=ON;
+        CREATE TABLE IF NOT EXISTS clips(id TEXT PRIMARY KEY, stamp REAL, digest BLOB, body BLOB, pin INTEGER, pending INTEGER, shared INTEGER);
+        CREATE INDEX IF NOT EXISTS recent ON clips(stamp DESC);
+        CREATE TABLE IF NOT EXISTS removed(id TEXT PRIMARY KEY);
+        """
+    sqlite3_exec(handle, setupSQL, nil, nil, nil)
+    schemaReady = true
+    return handle
+  }
   var limit: Int {
     let n = defaults.integer(forKey: "clips.limit")
     return [30, 100, 200, 500, 1000].contains(n) ? n : 200
   }
   private func statement(_ sql: String, _ args: [Any]) -> OpaquePointer? {
+    guard let db = openIfNeeded() else { return nil }
     var s: OpaquePointer?
     guard sqlite3_prepare_v2(db, sql, -1, &s, nil) == SQLITE_OK, let s else { return nil }
     for (i, arg) in args.enumerated() {
@@ -141,12 +175,18 @@ final class ClipStore {
   }
   @discardableResult private func run(_ sql: String, _ args: Any...) -> Bool {
     guard let s = statement(sql, args) else { return false }
-    defer { sqlite3_finalize(s) }
+    defer {
+      sqlite3_finalize(s)
+      closeIfIdle()
+    }
     return sqlite3_step(s) == SQLITE_DONE
   }
   private func rows(_ filter: String, _ args: Any...) -> [Clip] {
     guard let s = statement("SELECT body,pin FROM clips " + filter, args) else { return [] }
-    defer { sqlite3_finalize(s) }
+    defer {
+      sqlite3_finalize(s)
+      closeIfIdle()
+    }
     var result = [Clip]()
     while sqlite3_step(s) == SQLITE_ROW {
       guard let bytes = sqlite3_column_blob(s, 0),
@@ -170,7 +210,10 @@ final class ClipStore {
     guard
       let s = statement("SELECT id FROM clips WHERE shared=1 ORDER BY stamp DESC LIMIT 1200", [])
     else { return [] }
-    defer { sqlite3_finalize(s) }
+    defer {
+      sqlite3_finalize(s)
+      closeIfIdle()
+    }
     var ids = [UUID]()
     while sqlite3_step(s) == SQLITE_ROW {
       if let p = sqlite3_column_text(s, 0), let id = UUID(uuidString: String(cString: p)) {
@@ -185,7 +228,10 @@ final class ClipStore {
         "SELECT 1 FROM clips WHERE id=? UNION ALL SELECT 1 FROM removed WHERE id=? LIMIT 1",
         [id, id])
     else { return true }
-    defer { sqlite3_finalize(s) }
+    defer {
+      sqlite3_finalize(s)
+      closeIfIdle()
+    }
     return sqlite3_step(s) == SQLITE_ROW
   }
   private func hasDigest(_ d: Data) -> Bool { !rows("WHERE digest=? LIMIT 1", d).isEmpty }
@@ -208,11 +254,21 @@ final class ClipStore {
   @discardableResult func insert(
     _ row: Clip, share: Bool, uploaded: Bool = false, preview: Data? = nil
   ) -> Bool {
-    guard row.valid, let body = try? JSONEncoder().encode(row), run("BEGIN IMMEDIATE") else {
+    guard row.valid, let body = try? JSONEncoder().encode(row) else {
+      return false
+    }
+    inTransaction = true
+    guard run("BEGIN IMMEDIATE") else {
+      inTransaction = false
+      closeIfIdle()
       return false
     }
     var done = false
-    defer { if !done { run("ROLLBACK") } }
+    defer {
+      if !done { run("ROLLBACK") }
+      inTransaction = false
+      closeIfIdle()
+    }
     guard !known(row.id) else { return false }
     let old = rows("WHERE digest=?", row.digest)
     if old.contains(where: { $0.date >= row.date }) {
@@ -252,6 +308,11 @@ final class ClipStore {
     }
   }
   func remove(_ id: UUID) {
+    inTransaction = true
+    defer {
+      inTransaction = false
+      closeIfIdle()
+    }
     guard run("BEGIN IMMEDIATE") else { return }
     guard erase(id), run("COMMIT") else {
       run("ROLLBACK")

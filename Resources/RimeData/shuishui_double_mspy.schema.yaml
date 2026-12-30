@@ -1,0 +1,54 @@
+# Rime schema - ShuiShui Double Pinyin (微软双拼)
+__include: shuishui_pinyin.schema:/
+schema:
+  schema_id: shuishui_double_mspy
+  name: 睡睡微软双拼
+  version: "1.0"
+  description: 睡睡输入法微软双拼方案（共享全拼词库与万象语法模型，兼容 ; 与 y 输入 ing）
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba;
+  delimiter: " '"
+  algebra:
+    - erase/^xx$/
+    - derive/^([jqxy])u$/$1v/
+    - xform/^([aoe].*)$/O$1/
+    - xform/iu$/Q/
+    - xform/[iu]a$/W/
+    - xform/er$|uan$/R/
+    - xform/ue$/T/
+    - derive/ing$/Y/
+    - xform/ing$/;/
+    - xform/uai$/Y/
+    - xform/^sh/U/
+    - xform/^ch/I/
+    - xform/^zh/V/
+    - xform/uo$/O/
+    - xform/[uv]n$/P/
+    - xform/i?ong$/S/
+    - xform/[iu]ang$/D/
+    - xform/(.)en$/$1F/
+    - xform/(.)eng$/$1G/
+    - xform/(.)ang$/$1H/
+    - xform/ian$/M/
+    - xform/(.)an$/$1J/
+    - xform/iao$/C/
+    - xform/(.)ao$/$1K/
+    - xform/(.)ai$/$1L/
+    - xform/(.)ei$/$1Z/
+    - xform/ie$/X/
+    - xform/ui$|ve$/V/
+    - xform/(.)ou$/$1B/
+    - xform/in$/N/
+    - xlit/QWRTYUIOPSDFGHJKLZXCVBNM/qwrtyuiopsdfghjklzxcvbnm/
+
+translator:
+  dictionary: shuishui_pinyin
+  prism: shuishui_double_mspy
+  enable_user_dict: true
+  enable_sentence: true
+  enable_completion: true
+  contextual_suggestions: true
+  max_homophones: 7
+  max_homographs: 7
+  preedit_format: []

@@ -54,6 +54,82 @@ struct SymSpell {
         return nil
     }
 
+    func exactFrequency(of word: String) -> Int? {
+        guard let id = wordID(word) else { return nil }
+        return Int(record(24 + id * 16))
+    }
+
+    func prefixMatches(for prefix: String, limit: Int, maxScan: Int = 400) -> [(term: String, count: Int)] {
+        guard limit > 0, (2...24).contains(prefix.utf8.count),
+              prefix.utf8.allSatisfy({ (97...122).contains($0) }) else { return [] }
+        var low = 0, high = words
+        while low < high {
+            let mid = (low + high) / 2
+            if term(mid) < prefix { low = mid + 1 } else { high = mid }
+        }
+        var results: [(term: String, count: Int)] = []
+        let end = min(words, low + maxScan)
+        for idx in low..<end {
+            let word = term(idx)
+            guard word.hasPrefix(prefix) else { break }
+            results.append((word, Int(record(24 + idx * 16))))
+        }
+        results.sort {
+            if ($0.term == prefix) != ($1.term == prefix) { return $0.term == prefix }
+            if $0.count != $1.count { return $0.count > $1.count }
+            return $0.term < $1.term
+        }
+        return Array(results.prefix(limit))
+    }
+
+    func buildT9Index(minCount: Int = 500_000) -> [(key: UInt64, id: Int32)] {
+        var entries: [(key: UInt64, id: Int32)] = []
+        entries.reserveCapacity(32_000)
+        for id in 0..<words {
+            let count = Int(record(24 + id * 16))
+            guard count >= minCount else { continue }
+            let location = record(16 + 16 * id)
+            let len = Int(location >> 32)
+            guard (2...16).contains(len) else { continue }
+            let start = strings + Int(location & 0xffff_ffff)
+            guard let key = Self.encodeT9Key(data[start..<(start + len)]) else { continue }
+            entries.append((key, Int32(id)))
+        }
+        entries.sort {
+            if $0.key != $1.key { return $0.key < $1.key }
+            return $0.id < $1.id
+        }
+        return entries
+    }
+
+    func wordAndCount(for id: Int32) -> (term: String, count: Int) {
+        let idx = Int(id)
+        return (term(idx), Int(record(24 + idx * 16)))
+    }
+
+    static func encodeT9Key<S: Sequence>(_ bytes: S) -> UInt64? where S.Element == UInt8 {
+        var key: UInt64 = 0
+        var count = 0
+        for b in bytes {
+            guard count < 16 else { return nil }
+            let d: UInt64
+            switch b {
+            case 97...99, 50: d = 2       // a-c, '2'
+            case 100...102, 51: d = 3     // d-f, '3'
+            case 103...105, 52: d = 4     // g-i, '4'
+            case 106...108, 53: d = 5     // j-l, '5'
+            case 109...111, 54: d = 6     // m-o, '6'
+            case 112...115, 55: d = 7     // p-s, '7'
+            case 116...118, 56: d = 8     // t-v, '8'
+            case 119...122, 57: d = 9     // w-z, '9'
+            default: return nil
+            }
+            key |= d << ((15 - count) * 4)
+            count += 1
+        }
+        return count > 0 ? key : nil
+    }
+
     private func lowerBound(_ key: UInt64, in range: Range<Int>) -> Int {
         var low = range.lowerBound, high = range.upperBound
         while low < high {

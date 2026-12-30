@@ -38,47 +38,67 @@ public struct KeyHitRect: Equatable, Sendable {
     }
 }
 
-/// Eliminates dead zones between keys and gently biases hit-testing toward likely next keys.
+/// Eliminates dead zones between keys, gently biases hit-testing toward likely next keys,
+/// compensates for downward thumb bias, and guards high-risk function keys from accidental taps.
 public struct HitTestBiasEngine: Sendable {
     public let maxSnapDistance: Double
     public let biasBonusDistance: Double
+    public let guardPenaltyDistance: Double
 
-    public init(maxSnapDistance: Double = 14.0, biasBonusDistance: Double = 3.0) {
+    public init(
+        maxSnapDistance: Double = 14.0,
+        biasBonusDistance: Double = 3.0,
+        guardPenaltyDistance: Double = 4.0
+    ) {
         self.maxSnapDistance = maxSnapDistance
         self.biasBonusDistance = biasBonusDistance
+        self.guardPenaltyDistance = guardPenaltyDistance
     }
 
     public func resolveKeyID(
         atX px: Double,
         y py: Double,
         in rects: [KeyHitRect],
-        preferredKeyIDs: Set<String> = []
+        preferredKeyIDs: Set<String> = [],
+        guardedKeyIDs: Set<String> = [],
+        verticalThumbBias: Double = 0.0
     ) -> String? {
         guard !rects.isEmpty else { return nil }
 
-        // 1. Direct containment check with slight horizontal expansion for preferred keys.
-        for rect in rects where preferredKeyIDs.contains(rect.id) {
-            if rect.contains(px: px, py: py, horizontalPadding: biasBonusDistance) {
-                return rect.id
+        let verticalBonus = biasBonusDistance * 0.5
+        let adjustedY = py - verticalThumbBias
+
+        // 1. Direct containment check with slight 2D expansion for preferred next keys.
+        if !preferredKeyIDs.isEmpty {
+            for rect in rects where preferredKeyIDs.contains(rect.id) {
+                if rect.contains(px: px, py: adjustedY, horizontalPadding: biasBonusDistance, verticalPadding: verticalBonus) {
+                    return rect.id
+                }
             }
         }
+
+        // 2. Direct containment on the raw touch point (preserving exact geometric hit targets).
         for rect in rects {
             if rect.contains(px: px, py: py) {
                 return rect.id
             }
         }
 
-        // 2. Gap snap: pick nearest key within maxSnapDistance.
+        // 3. Gap snap: pick nearest key within maxSnapDistance using thumb-compensated Y,
+        // applying a distance bonus to preferred keys and a penalty to guarded function keys.
         var bestID: String?
         var bestScore = maxSnapDistance * maxSnapDistance
 
         for rect in rects {
-            var distSq = rect.distanceSquaredToEdge(px: px, py: py)
+            var dist = sqrt(rect.distanceSquaredToEdge(px: px, py: adjustedY))
             if preferredKeyIDs.contains(rect.id) {
-                distSq = max(0, distSq - biasBonusDistance * biasBonusDistance)
+                dist = max(0, dist - biasBonusDistance)
+            } else if guardedKeyIDs.contains(rect.id) {
+                dist += guardPenaltyDistance
             }
-            if distSq <= bestScore {
-                bestScore = distSq
+            let score = dist * dist
+            if score <= bestScore {
+                bestScore = score
                 bestID = rect.id
             }
         }

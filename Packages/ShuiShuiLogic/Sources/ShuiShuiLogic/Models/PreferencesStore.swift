@@ -16,11 +16,75 @@ public enum ShuiShuiAppGroup {
     }
 }
 
+public enum HapticStrength: Int, CaseIterable, Codable, Sendable {
+    case light = 1
+    case medium = 2
+    case strong = 3
+    case heavy = 4
+
+    public var title: String {
+        switch self {
+        case .light: return "弱"
+        case .medium: return "适中"
+        case .strong: return "较强"
+        case .heavy: return "强"
+        }
+    }
+
+    public static func clamped(_ raw: Int) -> HapticStrength {
+        HapticStrength(rawValue: min(heavy.rawValue, max(light.rawValue, raw))) ?? .medium
+    }
+}
+
+public enum PanelTransitionStyle: String, CaseIterable, Codable, Sendable {
+    case tactileSpring
+    case spatialSlide
+    case depthMorph
+    case staggeredCascade
+    case none
+
+    public var displayName: String {
+        switch self {
+        case .tactileSpring: return "触觉微弹"
+        case .spatialSlide: return "空间滑移"
+        case .depthMorph: return "景深折叠"
+        case .staggeredCascade: return "键群波纹"
+        case .none: return "关闭"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .none: return "无动效"
+        default: return displayName
+        }
+    }
+
+    public var nextStyle: PanelTransitionStyle {
+        let all = Self.allCases
+        guard let index = all.firstIndex(of: self) else { return .tactileSpring }
+        return all[(index + 1) % all.count]
+    }
+}
+
 public final class PreferencesStore {
-    public static let minKeyboardHeight: Double = 228
-    public static let maxKeyboardHeight: Double = 324
-    public static let defaultKeyboardHeight: Double = 264
+    public static let minKeyboardHeight: Double = 220
+    public static let maxKeyboardHeight: Double = 316
+    /// Matches the iOS system keyboard total height (336 pt on standard Face ID iPhones,
+    /// where UIKit adds 92 pt of system chrome/bottom dock around UIInputViewController.view).
+    public static let defaultKeyboardHeight: Double = 244
     public static let keyboardHeightStep: Double = 12
+
+    public static let minCandidateFontSize: Double = 16
+    public static let maxCandidateFontSize: Double = 26
+    public static let defaultCandidateFontSize: Double = 20
+    public static let candidateFontSizeStep: Double = 1
+
+    public static let defaultHapticStrength: HapticStrength = .medium
+    public static let minKeySoundVolume: Double = 0.1
+    public static let maxKeySoundVolume: Double = 1.0
+    public static let defaultKeySoundVolume: Double = 0.7
+    public static let keySoundVolumeStep: Double = 0.1
 
     public static let predictionKey = "ss.predictionMode"
     public static let candidateModeKey = "ss.candidateMode"
@@ -30,21 +94,33 @@ public final class PreferencesStore {
         static let defaultMode = "ss.defaultMode"
         static let currentMode = "ss.currentMode"
         static let enabledModes = "ss.enabledModes"
-        static let showNumberRow = "ss.showNumberRow"
         static let enableFlickPunctuation = "ss.enableFlickPunctuation"
         static let enableHaptics = "ss.enableHaptics"
+        static let hapticStrength = "ss.hapticStrength"
         static let enableKeySound = "ss.enableKeySound"
+        static let keySoundVolume = "ss.keySoundVolume"
         static let enableSpaceTrackpad = "ss.enableSpaceTrackpad"
+        static let pinyinScheme = "ss.pinyinScheme"
+        static let enableEmojiCandidates = "ss.enableEmojiCandidates"
+        static let traditionalChinese = "ss.traditionalChinese"
         static let pinyinAutocorrection = "ss.pinyinAutocorrection"
         static let englishAutocorrection = "ss.englishAutocorrection"
         static let doubleSpacePeriod = "ss.doubleSpacePeriod"
+        static let mixedEnglishInput = "ss.mixedEnglishInput"
         static let keyboardHeight = "ss.keyboardHeight"
+        static let keyboardHeightDefaultMigratedV2 = "ss.keyboardHeightDefaultMigratedV2"
+        static let candidateFontSize = "ss.candidateFontSize"
         static let visualStyle = "ss.visualStyle"
+        static let seamlessGlass = "ss.seamlessGlass"
+        static let panelTransitionStyle = "ss.panelTransitionStyle"
+        static let accentColorHex = "ss.accentColorHex"
         static let rimeDeployedVersion = "ss.rimeDeployedVersion"
         static let userDictionaryResetGeneration = "ss.userDictionaryResetGeneration"
     }
 
     private let defaults: UserDefaults
+
+    public var storageDefaults: UserDefaults { defaults }
 
     public init(defaults: UserDefaults = ShuiShuiAppGroup.sharedDefaults()) {
         self.defaults = defaults
@@ -154,11 +230,6 @@ public final class PreferencesStore {
         return modes[0]
     }
 
-    public var showNumberRow: Bool {
-        get { defaults.object(forKey: Key.showNumberRow) as? Bool ?? true }
-        set { defaults.set(newValue, forKey: Key.showNumberRow) }
-    }
-
     public var enableFlickPunctuation: Bool {
         get { defaults.object(forKey: Key.enableFlickPunctuation) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.enableFlickPunctuation) }
@@ -169,14 +240,56 @@ public final class PreferencesStore {
         set { defaults.set(newValue, forKey: Key.enableHaptics) }
     }
 
+    public var hapticStrength: HapticStrength {
+        get {
+            guard let raw = defaults.object(forKey: Key.hapticStrength) as? Int else {
+                return Self.defaultHapticStrength
+            }
+            return HapticStrength.clamped(raw)
+        }
+        set { defaults.set(newValue.rawValue, forKey: Key.hapticStrength) }
+    }
+
     public var enableKeySound: Bool {
         get { defaults.object(forKey: Key.enableKeySound) as? Bool ?? false }
         set { defaults.set(newValue, forKey: Key.enableKeySound) }
     }
 
+    public var keySoundVolume: Double {
+        get {
+            guard let raw = defaults.object(forKey: Key.keySoundVolume) as? Double else {
+                return Self.defaultKeySoundVolume
+            }
+            return min(Self.maxKeySoundVolume, max(Self.minKeySoundVolume, raw))
+        }
+        set {
+            let clamped = min(Self.maxKeySoundVolume, max(Self.minKeySoundVolume, newValue))
+            defaults.set(clamped, forKey: Key.keySoundVolume)
+        }
+    }
+
     public var enableSpaceTrackpad: Bool {
         get { defaults.object(forKey: Key.enableSpaceTrackpad) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.enableSpaceTrackpad) }
+    }
+
+    public var pinyinScheme: PinyinScheme {
+        get {
+            guard let raw = defaults.string(forKey: Key.pinyinScheme),
+                  let scheme = PinyinScheme(rawValue: raw) else { return .full }
+            return scheme
+        }
+        set { defaults.set(newValue.rawValue, forKey: Key.pinyinScheme) }
+    }
+
+    public var enableEmojiCandidates: Bool {
+        get { defaults.object(forKey: Key.enableEmojiCandidates) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.enableEmojiCandidates) }
+    }
+
+    public var traditionalChinese: Bool {
+        get { defaults.object(forKey: Key.traditionalChinese) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Key.traditionalChinese) }
     }
 
     private func strength(for key: String) -> CorrectionStrength {
@@ -202,16 +315,45 @@ public final class PreferencesStore {
         set { defaults.set(newValue, forKey: Key.doubleSpacePeriod) }
     }
 
+    public var mixedEnglishInput: Bool {
+        get { defaults.object(forKey: Key.mixedEnglishInput) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.mixedEnglishInput) }
+    }
+
     public var keyboardHeight: Double {
         get {
+            migrateLegacyDefaultKeyboardHeightIfNeeded()
             guard let raw = defaults.object(forKey: Key.keyboardHeight) as? Double else {
                 return Self.defaultKeyboardHeight
             }
             return min(Self.maxKeyboardHeight, max(Self.minKeyboardHeight, raw))
         }
         set {
+            defaults.set(true, forKey: Key.keyboardHeightDefaultMigratedV2)
             let clamped = min(Self.maxKeyboardHeight, max(Self.minKeyboardHeight, newValue))
             defaults.set(clamped, forKey: Key.keyboardHeight)
+        }
+    }
+
+    private func migrateLegacyDefaultKeyboardHeightIfNeeded() {
+        guard !defaults.bool(forKey: Key.keyboardHeightDefaultMigratedV2) else { return }
+        defaults.set(true, forKey: Key.keyboardHeightDefaultMigratedV2)
+        if let raw = defaults.object(forKey: Key.keyboardHeight) as? Double,
+           abs(raw - 264) < 0.001 {
+            defaults.removeObject(forKey: Key.keyboardHeight)
+        }
+    }
+
+    public var candidateFontSize: Double {
+        get {
+            guard let raw = defaults.object(forKey: Key.candidateFontSize) as? Double else {
+                return Self.defaultCandidateFontSize
+            }
+            return min(Self.maxCandidateFontSize, max(Self.minCandidateFontSize, raw))
+        }
+        set {
+            let clamped = min(Self.maxCandidateFontSize, max(Self.minCandidateFontSize, newValue))
+            defaults.set(clamped, forKey: Key.candidateFontSize)
         }
     }
 
@@ -222,6 +364,40 @@ public final class PreferencesStore {
             return style
         }
         set { defaults.set(newValue.rawValue, forKey: Key.visualStyle) }
+    }
+
+    public var seamlessGlass: Bool {
+        get { defaults.object(forKey: Key.seamlessGlass) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.seamlessGlass) }
+    }
+
+    public var panelTransitionStyle: PanelTransitionStyle {
+        get {
+            guard let raw = defaults.string(forKey: Key.panelTransitionStyle),
+                  let style = PanelTransitionStyle(rawValue: raw) else { return .tactileSpring }
+            return style
+        }
+        set { defaults.set(newValue.rawValue, forKey: Key.panelTransitionStyle) }
+    }
+
+    public var accentColorHex: UInt32? {
+        get {
+            guard let raw = defaults.object(forKey: Key.accentColorHex) as? Int else { return nil }
+            let hex = UInt32(raw & 0xFFFFFF)
+            return hex == KeyboardThemeTokens.defaultAccentHex ? nil : hex
+        }
+        set {
+            if let value = newValue {
+                let hex = value & 0xFFFFFF
+                if hex == KeyboardThemeTokens.defaultAccentHex {
+                    defaults.removeObject(forKey: Key.accentColorHex)
+                } else {
+                    defaults.set(Int(hex), forKey: Key.accentColorHex)
+                }
+            } else {
+                defaults.removeObject(forKey: Key.accentColorHex)
+            }
+        }
     }
 
     public var rimeDeployedVersion: String? {

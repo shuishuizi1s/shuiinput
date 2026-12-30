@@ -1,0 +1,6 @@
+work/
+.venv/
+__pycache__/
+data/
+cache/
+.tools/

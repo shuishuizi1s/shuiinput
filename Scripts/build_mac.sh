@@ -1,8 +1,6 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export RIME_DYLIB="${RIME_DYLIB:-/Library/Input Methods/Squirrel.app/Contents/Frameworks/librime.1.dylib}"
-test -f "$RIME_DYLIB" || { echo '请通过 RIME_DYLIB 指定 macOS 版 librime.1.dylib'; exit 1; }
 cache="${SS_BUILD_DIR:-/tmp/ss27-mac}"
 config="${CONFIGURATION:-release}"
 args=(--scratch-path "$cache" -j 4 -c "$config")
@@ -42,13 +40,10 @@ for exe in ShuiShuiMac ShuiShuiClipboard; do
 done
 python3 Mac/Config/metadata.py "$out"
 ime="$out/ShuiShuiMac.app/Contents"
-mkdir -p "$ime/Frameworks"
-cp "$RIME_DYLIB" "$ime/Frameworks/librime.1.dylib"
 cp -R Resources/RimeData "$ime/Resources/"
 xcrun coremlcompiler compile Packages/ShuiShuiKit/Sources/ShuiShuiKeyboardUI/LanguageModel/ShuiNext.mlmodel "$ime/Resources/"
 swift Mac/Config/MakeIcon.swift "$ime/Resources/Shui.pdf"
 identity="${SS_IDENTITY:--}"
-codesign --force -s "$identity" "$ime/Frameworks/librime.1.dylib"
 codesign --force -s "$identity" "$out/ShuiShuiMac.app"
 extra=(--timestamp=none)
 if [[ -n "${SS_MAC_PROFILE:-}" ]]; then

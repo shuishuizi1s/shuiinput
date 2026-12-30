@@ -29,13 +29,13 @@ final class RapidTypingTests: XCTestCase {
     func testRolledLettersCommitInOrderBeforeOldFingersLift() throws {
         try withKeyboard(.english) { keyboard, proxy, _ in
             let a = try KeyTap("qwerty.a", on: keyboard)
-            XCTAssertEqual(proxy.text, "a")
+            XCTAssertEqual(proxy.text, "")
             let b = try KeyTap("qwerty.b", on: keyboard)
-            XCTAssertEqual(proxy.text, "ab")
+            XCTAssertEqual(proxy.text, "a")
             a.point.y -= 30
             keyboard.touchesMoved([a], with: nil)
             let secondB = try KeyTap("qwerty.b", on: keyboard)
-            XCTAssertEqual(proxy.text, "abb")
+            XCTAssertEqual(proxy.text, "ab")
             keyboard.touchesEnded([secondB], with: nil)
             XCTAssertEqual(proxy.text, "abb")
             keyboard.touchesCancelled([b], with: nil)
@@ -51,7 +51,6 @@ final class RapidTypingTests: XCTestCase {
         try withKeyboard(.english) { keyboard, proxy, _ in
             let shift = try KeyTap("fn.shift", on: keyboard)
             let a = try KeyTap("qwerty.a", on: keyboard)
-            XCTAssertEqual(proxy.text, "A")
             let s = try XCTUnwrap(keyboard.hitRects.first { $0.id == "qwerty.s" })
             a.point = CGPoint(x: s.midX, y: s.midY)
             keyboard.touchesMoved([a], with: nil)
@@ -62,21 +61,37 @@ final class RapidTypingTests: XCTestCase {
             var held: KeyTap?
             for letter in String(repeating: "mississippi", count: 100) {
                 let tap = try KeyTap("qwerty.\(letter)", on: keyboard)
-                expected.append(letter)
                 if let held {
                     held.point.y -= 30
                     keyboard.touchesMoved([held], with: nil)
                     keyboard.touchesEnded([held], with: nil)
+                    guard proxy.text == expected else {
+                        XCTFail("Lost ordering at letter \(expected.count)")
+                        return
+                    }
                 }
-                guard proxy.text == expected else {
-                    XCTFail("Lost ordering at letter \(expected.count)")
-                    return
-                }
+                expected.append(letter)
                 held = tap
             }
             keyboard.touchesEnded([try XCTUnwrap(held), a, shift], with: nil)
             XCTAssertEqual(proxy.text, expected)
             XCTAssertFalse(keyboard.hasTypingTouch)
+        }
+    }
+
+    @MainActor
+    func testEnglishEditBurstSkipsContextWhenThereIsNothingToCorrect() throws {
+        try withKeyboard(.english) { keyboard, proxy, _ in
+            proxy.text = String(repeating: "字", count: 60)
+            let initialReads = proxy.contextReadCount
+            for id in ["fn.delete", "fn.return"] {
+                for _ in 0..<60 {
+                    let tap = try KeyTap(id, on: keyboard)
+                    keyboard.touchesEnded([tap], with: nil)
+                }
+            }
+            XCTAssertEqual(proxy.text, String(repeating: "\n", count: 60))
+            XCTAssertEqual(proxy.contextReadCount, initialReads)
         }
     }
 
@@ -87,7 +102,6 @@ final class RapidTypingTests: XCTestCase {
             let delete = try KeyTap("fn.delete", on: keyboard)
             XCTAssertEqual(proxy.text, "a")
             let b = try KeyTap("qwerty.b", on: keyboard)
-            XCTAssertEqual(proxy.text, "ab")
             keyboard.touchesEnded([b], with: nil)
             XCTAssertEqual(proxy.text, "ab")
             delete.point.x -= 45
@@ -158,11 +172,13 @@ final class RapidTypingTests: XCTestCase {
             for letter in "wojintianqubeijing" {
                 let start = CACurrentMediaTime()
                 let tap = try KeyTap("qwerty.\(letter)", on: keyboard)
-                if let held { keyboard.touchesCancelled([held], with: nil) }
+                if let held {
+                    keyboard.touchesCancelled([held], with: nil)
+                    XCTAssertEqual(root.composition.preedit.filter { $0 != " " }, code)
+                }
                 root.layoutIfNeeded()
                 durations.append((CACurrentMediaTime() - start) * 1000)
                 code.append(letter)
-                XCTAssertEqual(root.composition.preedit.filter { $0 != " " }, code)
                 held = tap
             }
             let select = try KeyTap("fn.space", on: keyboard)
@@ -240,12 +256,16 @@ final class RapidTypingTests: XCTestCase {
     }
 
     @MainActor
-    private func withKeyboard(_ mode: InputMode, test: (BaseTouchKeyboardView, Proxy, TestEngine) throws -> Void) throws {
+    private func withKeyboard(_ mode: InputMode, style: KeyboardVisualStyle = .nativePrecision,
+                              flickEnabled: Bool = true,
+                              test: (BaseTouchKeyboardView, Proxy, TestEngine) throws -> Void) throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let prefs = PreferencesStore(defaults: defaults)
+        prefs.visualStyle = style
         prefs.currentMode = mode
+        prefs.enableFlickPunctuation = flickEnabled
         prefs.enableHaptics = false
         let proxy = Proxy()
         let engine = TestEngine()
@@ -267,8 +287,9 @@ final class RapidTypingTests: XCTestCase {
             space.point.x += 13
             keyboard.touchesMoved([space], with: nil)
             let b = try KeyTap("qwerty.b", on: keyboard)
-            XCTAssertEqual(proxy.text, "a b")
+            XCTAssertEqual(proxy.text, "a ")
             keyboard.touchesEnded([b, space, a], with: nil)
+            XCTAssertEqual(proxy.text, "a b")
 
             let comma = try KeyTap("fn.punc", on: keyboard)
             XCTAssertEqual(proxy.text, "a b,")
@@ -277,7 +298,6 @@ final class RapidTypingTests: XCTestCase {
             let period = try KeyTap("fn.punc", on: keyboard)
             XCTAssertEqual(proxy.text, "a b.")
             let c = try KeyTap("qwerty.c", on: keyboard)
-            XCTAssertEqual(proxy.text, "a b.c")
             keyboard.touchesEnded([c, period, comma], with: nil)
             XCTAssertEqual(proxy.text, "a b.c")
         }
@@ -298,7 +318,6 @@ final class RapidTypingTests: XCTestCase {
                 }
                 let tap = try KeyTap(key, on: keyboard)
                 expected.append(character)
-                XCTAssertEqual(proxy.text, expected)
                 if character.isLetter {
                     keyboard.touchesEnded([tap], with: nil)
                     if let heldSeparator { keyboard.touchesEnded([heldSeparator], with: nil) }
@@ -306,6 +325,7 @@ final class RapidTypingTests: XCTestCase {
                 } else {
                     heldSeparator = tap
                 }
+                XCTAssertEqual(proxy.text, expected)
             }
             if let heldSeparator { keyboard.touchesEnded([heldSeparator], with: nil) }
             XCTAssertEqual(proxy.text, text)
@@ -314,24 +334,89 @@ final class RapidTypingTests: XCTestCase {
 
     @MainActor
     func testDragAndCancellationNeverDoubleCommitOrFlick() throws {
-        try withKeyboard(.english) { keyboard, proxy, _ in
-            let space = try KeyTap("fn.space", on: keyboard)
-            space.point.x += 36
-            keyboard.touchesMoved([space], with: nil)
-            let q = try KeyTap("qwerty.q", on: keyboard)
-            q.point.y -= 25
-            keyboard.touchesMoved([q], with: nil)
-            let next = try KeyTap("qwerty.a", on: keyboard)
-            keyboard.touchesEnded([next], with: nil)
-            XCTAssertEqual(proxy.text, " qa")
-            keyboard.touchesCancelled([q, space], with: nil)
+        for style in KeyboardVisualStyle.allCases {
+            try withKeyboard(.english, style: style, flickEnabled: false) { keyboard, proxy, _ in
+                let space = try KeyTap("fn.space", on: keyboard)
+                space.point.x += 36
+                keyboard.touchesMoved([space], with: nil)
+                let q = try KeyTap("qwerty.q", on: keyboard)
+                q.point.y -= 25
+                keyboard.touchesMoved([q], with: nil)
+                let next = try KeyTap("qwerty.a", on: keyboard)
+                keyboard.touchesEnded([next], with: nil)
+                XCTAssertEqual(proxy.text, " qa")
+                keyboard.touchesCancelled([q, space], with: nil)
 
-            let punc = try KeyTap("fn.punc", on: keyboard)
-            keyboard.touchesCancelled([punc], with: nil)
-            let last = try KeyTap("qwerty.b", on: keyboard)
-            keyboard.touchesEnded([last], with: nil)
-            XCTAssertEqual(proxy.text, " qa,b")
-            XCTAssertTrue(keyboard.keyViews.values.allSatisfy { !$0.isPressed })
+                let punc = try KeyTap("fn.punc", on: keyboard)
+                keyboard.touchesCancelled([punc], with: nil)
+                let last = try KeyTap("qwerty.b", on: keyboard)
+                keyboard.touchesEnded([last], with: nil)
+                XCTAssertEqual(proxy.text, " qa,b")
+                XCTAssertTrue(keyboard.keyViews.values.allSatisfy { !$0.isPressed })
+            }
+        }
+    }
+
+    @MainActor
+    func testQwertyFlickUpInputsSymbolAndDisplaysCornerHints() throws {
+        func cornerHintText(on cap: KeyCapView) -> String? {
+            let labels = cap.subviews.compactMap { $0 as? UILabel }.filter { !$0.isHidden }
+            return labels.first { $0.textAlignment == .right }?.text
+        }
+
+        for style in KeyboardVisualStyle.allCases {
+            for mode in [InputMode.pinyin26, .english, .wubi86] {
+                try withKeyboard(mode, style: style, flickEnabled: true) { keyboard, proxy, _ in
+                    // Every letter key shows its corresponding flick symbol in the top-right corner.
+                    for row in LayoutDefinitions.qwertyRows {
+                        for spec in row {
+                            let cap = try XCTUnwrap(keyboard.keyViews[spec.id])
+                            XCTAssertEqual(cornerHintText(on: cap), spec.flickPunctuation, "\(mode.rawValue) \(spec.id)")
+                        }
+                    }
+
+                    // Flicking upward on row 1 (even across into row 0) commits the row-1 symbol, not a row-0 letter.
+                    let a = try KeyTap("qwerty.a", on: keyboard)
+                    a.point.y -= 28
+                    keyboard.touchesMoved([a], with: nil)
+                    keyboard.touchesEnded([a], with: nil)
+                    XCTAssertEqual(proxy.text, "@", mode.rawValue)
+
+                    // Flicking upward on row 0 commits its digit.
+                    let q = try KeyTap("qwerty.q", on: keyboard)
+                    q.point.y -= 24
+                    keyboard.touchesMoved([q], with: nil)
+                    keyboard.touchesEnded([q], with: nil)
+                    XCTAssertEqual(proxy.text, "@1", mode.rawValue)
+
+                    // Flicking up and returning below cancel threshold commits the primary letter instead.
+                    let w = try KeyTap("qwerty.w", on: keyboard)
+                    w.point.y -= 24
+                    keyboard.touchesMoved([w], with: nil)
+                    w.point.y += 20
+                    keyboard.touchesMoved([w], with: nil)
+                    keyboard.touchesEnded([w], with: nil)
+                    if mode == .english {
+                        XCTAssertEqual(proxy.text, "@1w")
+                    } else {
+                        // In Chinese composing mode, a subsequent flick commits the active composition then inserts the symbol.
+                        let v = try KeyTap("qwerty.v", on: keyboard)
+                        v.point.y -= 24
+                        keyboard.touchesMoved([v], with: nil)
+                        keyboard.touchesEnded([v], with: nil)
+                        XCTAssertEqual(proxy.text, "@1今天？", mode.rawValue)
+                    }
+
+                    // Disabling flick hides corner hints and restores zero-latency touch-down commit.
+                    keyboard.flickEnabled = false
+                    for row in LayoutDefinitions.qwertyRows {
+                        for spec in row {
+                            let cap = try XCTUnwrap(keyboard.keyViews[spec.id])
+                            XCTAssertNil(cornerHintText(on: cap))
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -377,6 +462,7 @@ final class RapidTypingTests: XCTestCase {
             let delRect = try XCTUnwrap(keyboard.hitRects.first { $0.id == "fn.delete" })
             let delRightEdge = CGPoint(x: root.bounds.width - 1, y: keyboard.convert(CGPoint(x: delRect.midX, y: delRect.midY), to: root).y)
             XCTAssertTrue(root.hitTest(delRightEdge, with: nil) === keyboard)
+            XCTAssertEqual(keyboard.keyID(at: keyboard.convert(delRightEdge, from: root)), "fn.delete")
             let delTap = KeyTap(at: keyboard.convert(delRightEdge, from: root), on: keyboard)
             keyboard.touchesEnded([delTap], with: nil)
             XCTAssertEqual(proxy.text, "a")
@@ -414,6 +500,7 @@ final class RapidTypingTests: XCTestCase {
             let delRect = try XCTUnwrap(keyboard.hitRects.first { $0.id == "t9.del" })
             let delRightEdge = CGPoint(x: root.bounds.width - 1, y: keyboard.convert(CGPoint(x: delRect.midX, y: delRect.midY), to: root).y)
             XCTAssertTrue(root.hitTest(delRightEdge, with: nil) === keyboard)
+            XCTAssertEqual(keyboard.keyID(at: keyboard.convert(delRightEdge, from: root)), "t9.del")
             let delTap = KeyTap(at: keyboard.convert(delRightEdge, from: root), on: keyboard)
             keyboard.touchesEnded([delTap], with: nil)
             XCTAssertEqual(proxy.text, "你")
@@ -449,17 +536,19 @@ final class RapidTypingTests: XCTestCase {
             root.layoutIfNeeded()
             let symDrawer = try XCTUnwrap(root.subviews.flatMap(\.subviews).compactMap { $0 as? SymbolDrawerView }.first)
             let symRail = try XCTUnwrap(symDrawer.subviews.compactMap { $0 as? BaseTouchKeyboardView }.first)
-            let symGrid = try XCTUnwrap(symDrawer.subviews.compactMap { $0 as? UICollectionView }.first)
+            let symGrid = try XCTUnwrap(symDrawer.subviews.compactMap { $0 as? SymbolGridView }.first)
             XCTAssertFalse(symGrid.delaysContentTouches)
             let symDel = try XCTUnwrap(symRail.hitRects.first { $0.id == "sym.del" })
             let symDelRightEdge = CGPoint(x: root.bounds.width - 1, y: symRail.convert(CGPoint(x: symDel.midX, y: symDel.midY), to: root).y)
             XCTAssertTrue(root.hitTest(symDelRightEdge, with: nil) === symRail)
+            XCTAssertEqual(symRail.keyID(at: symRail.convert(symDelRightEdge, from: root)), "sym.del")
             let symDelLeftGap = CGPoint(
                 x: symRail.convert(CGPoint(x: -1.5, y: symDel.midY), to: root).x,
                 y: symRail.convert(CGPoint(x: symDel.midX, y: symDel.midY), to: root).y
             )
             XCTAssertTrue(root.hitTest(symDelLeftGap, with: nil) === symRail)
-            let backBtn = try XCTUnwrap(symDrawer.subviews.compactMap { $0 as? UIButton }.first { $0.currentTitle == "返回" })
+            XCTAssertEqual(symRail.keyID(at: symRail.convert(symDelLeftGap, from: root)), "sym.del")
+            let backBtn = try XCTUnwrap(symDrawer.subviews.compactMap { $0 as? SymbolCategoryKey }.first { $0.accessibilityLabel == "返回" })
             let backLeftEdge = CGPoint(x: 1, y: backBtn.convert(CGPoint(x: backBtn.bounds.midX, y: backBtn.bounds.midY), to: root).y)
             XCTAssertTrue(root.hitTest(backLeftEdge, with: nil) === backBtn)
 
@@ -471,22 +560,25 @@ final class RapidTypingTests: XCTestCase {
             let listDel = try XCTUnwrap(listRail.hitRects.first { $0.id == "list.del" })
             let listDelRightEdge = CGPoint(x: root.bounds.width - 1, y: listRail.convert(CGPoint(x: listDel.midX, y: listDel.midY), to: root).y)
             XCTAssertTrue(root.hitTest(listDelRightEdge, with: nil) === listRail)
+            XCTAssertEqual(listRail.keyID(at: listRail.convert(listDelRightEdge, from: root)), "list.del")
             let listDelLeftGap = CGPoint(
                 x: listRail.convert(CGPoint(x: -1.5, y: listDel.midY), to: root).x,
                 y: listRail.convert(CGPoint(x: listDel.midX, y: listDel.midY), to: root).y
             )
             XCTAssertTrue(root.hitTest(listDelLeftGap, with: nil) === listRail)
+            XCTAssertEqual(listRail.keyID(at: listRail.convert(listDelLeftGap, from: root)), "list.del")
 
-            // 4. Quick settings drawer: done button bottom margin & outer right slider margin
+            // 4. Quick settings drawer: done button top-right margin & outer bottom/right edges
             root.topBarDidToggleDrawer(.quickSettings)
             root.layoutIfNeeded()
             let settingsDrawer = try XCTUnwrap(root.subviews.flatMap(\.subviews).compactMap { $0 as? QuickSettingsDrawerView }.first)
             let doneBtn = try XCTUnwrap(settingsDrawer.subviews.compactMap { $0 as? UIButton }.first { $0.currentTitle == "完成" })
-            let doneBottomEdge = CGPoint(x: doneBtn.convert(CGPoint(x: doneBtn.bounds.midX, y: doneBtn.bounds.midY), to: root).x, y: root.bounds.height - 1)
-            XCTAssertTrue(root.hitTest(doneBottomEdge, with: nil) === doneBtn)
-            let sliderRightEdge = CGPoint(x: root.bounds.width - 1, y: root.bounds.height - 10)
-            XCTAssertNotNil(root.hitTest(sliderRightEdge, with: nil))
-            XCTAssertFalse(root.hitTest(sliderRightEdge, with: nil) === root)
+            let doneRightEdge = CGPoint(x: root.bounds.width - 1, y: doneBtn.convert(CGPoint(x: doneBtn.bounds.midX, y: doneBtn.bounds.midY), to: root).y)
+            let doneHit = root.hitTest(doneRightEdge, with: nil)
+            XCTAssertTrue(doneHit === doneBtn, "At \(doneRightEdge), expected \(doneBtn.frame), got \(String(describing: doneHit))")
+            let bottomRightEdge = CGPoint(x: root.bounds.width - 1, y: root.bounds.height - 1)
+            XCTAssertNotNil(root.hitTest(bottomRightEdge, with: nil))
+            XCTAssertFalse(root.hitTest(bottomRightEdge, with: nil) === root)
         }
     }
 
@@ -517,6 +609,156 @@ final class RapidTypingTests: XCTestCase {
                 let visibleDrawer = root.subviews.flatMap(\.subviews).first { !$0.isHidden && $0.isKind(of: expectedDrawerType) }
                 XCTAssertNotNil(visibleDrawer, "Expected drawer for \(keyID)")
             }
+        }
+    }
+}
+
+extension RapidTypingTests {
+    @MainActor
+    func testClipboardClearRequiresReleaseInsideAndNeverLeaksAcrossPanels() throws {
+        let rail = TextListRightRailView(frame: CGRect(x: 0, y: 0, width: 60, height: 208))
+        rail.hapticsEnabled = false
+        rail.apply(theme: .light, isClipboard: true, hasItems: true, isComposing: false)
+        rail.layoutIfNeeded()
+        var clears = 0
+        rail.onClear = { clears += 1 }
+        let dragged = try KeyTap("list.mid", on: rail)
+        XCTAssertEqual(clears, 0)
+        dragged.point.x = -30
+        rail.touchesMoved([dragged], with: nil)
+        dragged.point.x = 30
+        rail.touchesEnded([dragged], with: nil)
+        let liftedOutside = try KeyTap("list.mid", on: rail)
+        liftedOutside.point.y = -30
+        rail.touchesEnded([liftedOutside], with: nil)
+        let cancelled = try KeyTap("list.mid", on: rail)
+        rail.touchesCancelled([cancelled], with: nil)
+        let switched = try KeyTap("list.mid", on: rail)
+        rail.apply(theme: .light, isClipboard: false, hasItems: true, isComposing: false)
+        rail.apply(theme: .light, isClipboard: true, hasItems: true, isComposing: false)
+        rail.touchesEnded([switched], with: nil)
+        XCTAssertEqual(clears, 0)
+        let tap = try KeyTap("list.mid", on: rail)
+        XCTAssertEqual(clears, 0)
+        rail.touchesEnded([tap], with: nil)
+        XCTAssertEqual(clears, 1)
+    }
+
+    @MainActor
+    func testDrawerDispatchAndLayoutThroughRepeatedSwitches() throws {
+        try withKeyboard(.t9) { keyboard, _, _ in
+            let root = try XCTUnwrap(keyboard.superview?.superview as? ShuiShuiKeyboardRootView)
+            let body = try XCTUnwrap(keyboard.superview)
+            var samples: [Double] = []
+            for _ in 0..<30 {
+                for drawer in [TopBarDrawerKind.numbers, .symbols, .emoji, .phrases, .quickSettings] {
+                    let start = CACurrentMediaTime()
+                    root.topBarDidToggleDrawer(drawer)
+                    root.layoutIfNeeded()
+                    samples.append((CACurrentMediaTime() - start) * 1000)
+                    XCTAssertEqual(body.subviews.filter { !$0.isHidden }.count, 1)
+                    XCTAssertTrue(keyboard.isHidden)
+                    root.drawerDidClose()
+                    root.layoutIfNeeded()
+                    XCTAssertFalse(keyboard.isHidden)
+                }
+            }
+            print("Drawer dispatch + layout (ms) first five=\(samples.prefix(5))")
+            samples.removeFirst(5)
+            samples.sort()
+            print("Drawer dispatch + layout (ms) median=\(samples[samples.count / 2]) p95=\(samples[samples.count * 95 / 100])")
+        }
+    }
+
+    @MainActor
+    func testSameModeReturnsFromDrawerAndFirstKeyWorksBeforeLift() throws {
+        try withKeyboard(.english) { keyboard, proxy, _ in
+            let body = try XCTUnwrap(keyboard.superview)
+            let root = try XCTUnwrap(body.superview as? ShuiShuiKeyboardRootView)
+            let open = try KeyTap("fn.sym", on: keyboard)
+            let numbers = try XCTUnwrap(body.subviews.compactMap { $0 as? NumberPadDrawerView }.first)
+            XCTAssertFalse(numbers.isHidden)
+            let one = try KeyTap("num.1", on: numbers)
+            XCTAssertEqual(proxy.text, "1")
+            root.topBarDidSelectMode(.english)
+            XCTAssertTrue(numbers.isHidden)
+            XCTAssertFalse(keyboard.isHidden)
+            let a = try KeyTap("qwerty.a", on: keyboard)
+            numbers.touchesEnded([one], with: nil)
+            keyboard.touchesEnded([open, a], with: nil)
+            XCTAssertEqual(proxy.text, "1a")
+            XCTAssertFalse(keyboard.isHidden)
+        }
+    }
+
+    @MainActor
+    func testQuickSettingsTogglesModesAndVisualStyle() throws {
+        let suite = "com.shuishui.test.quicksettings.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let prefs = PreferencesStore(defaults: defaults)
+        prefs.enabledModes = InputMode.allCases
+        prefs.currentMode = .t9
+        prefs.visualStyle = .nativePrecision
+
+        let root = ShuiShuiKeyboardRootView(engine: TestEngine(), preferences: prefs)
+        root.frame = CGRect(x: 0, y: 0, width: 393, height: 264)
+        root.layoutIfNeeded()
+
+        root.topBarDidToggleDrawer(.quickSettings)
+        root.layoutIfNeeded()
+        let drawer = try XCTUnwrap(root.subviews.flatMap(\.subviews).compactMap { $0 as? QuickSettingsDrawerView }.first)
+
+        func tap(_ id: String) throws {
+            let control = try XCTUnwrap(drawer.subviews.compactMap { $0 as? UIControl }.first { $0.accessibilityIdentifier == id })
+            let recognizer = try XCTUnwrap(control.gestureRecognizers?.compactMap { $0 as? ImmediateControlTapRecognizer }.first)
+            recognizer.activate(control, event: nil)
+        }
+
+        // Disable wubi86 and t9 (currently active) — top bar and active mode should immediately sync.
+        try tap("quickSettings.mode.wubi86")
+        XCTAssertEqual(prefs.enabledModes, [.t9, .pinyin26, .english])
+
+        try tap("quickSettings.mode.t9")
+        XCTAssertEqual(prefs.enabledModes, [.pinyin26, .english])
+        XCTAssertEqual(prefs.currentMode, .pinyin26)
+
+        // Cannot disable the last remaining enabled mode.
+        try tap("quickSettings.mode.english")
+        XCTAssertEqual(prefs.enabledModes, [.pinyin26])
+        try tap("quickSettings.mode.pinyin26")
+        XCTAssertEqual(prefs.enabledModes, [.pinyin26])
+
+        // Re-enable t9.
+        try tap("quickSettings.mode.t9")
+        XCTAssertEqual(prefs.enabledModes, [.t9, .pinyin26])
+
+        // Switch visual style via icon dock button (cycles through all styles).
+        for expected in KeyboardVisualStyle.allCases.dropFirst() {
+            try tap("quickSettings.style.toggle")
+            XCTAssertEqual(prefs.visualStyle, expected)
+        }
+        try tap("quickSettings.style.toggle")
+        XCTAssertEqual(prefs.visualStyle, .nativePrecision)
+    }
+
+    @MainActor
+    func testSpaceLongPressActivatesTrackpadAndUndoesTemporarySpace() throws {
+        try withKeyboard(.pinyin26) { keyboard, proxy, _ in
+            proxy.text = "hello"
+            let space = try KeyTap("fn.space", on: keyboard)
+            // Touch-down still commits immediately for rapid typing.
+            XCTAssertEqual(proxy.text, "hello ")
+
+            // Holding steady past 0.22s activates trackpad and removes the temporary space.
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.28))
+            XCTAssertEqual(proxy.text, "hello")
+
+            space.point.x -= 26
+            keyboard.touchesMoved([space], with: nil)
+            keyboard.touchesEnded([space], with: nil)
+            XCTAssertEqual(proxy.text, "hello")
         }
     }
 }

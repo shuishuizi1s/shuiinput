@@ -2,13 +2,14 @@ import plistlib, sys
 from pathlib import Path
 
 out = Path(sys.argv[1])
+version = plistlib.loads(Path(__file__).with_name('Version.plist').read_bytes())
 for ime in [True, False]:
     name = 'ShuiShuiMac' if ime else 'ShuiShuiClipboard'
     identifier = 'com.shuishui.inputmethod.Shuishui' if ime else 'com.shuishui.input.clipboard'
     title = '睡睡输入法' if ime else '睡睡剪贴板'
     p = dict(CFBundleName=title, CFBundleDisplayName=title, CFBundleExecutable=name,
              CFBundleIdentifier=identifier, CFBundlePackageType='APPL', LSUIElement=True,
-             CFBundleIconFile='AppIcon', CFBundleVersion='7' if ime else '3', CFBundleShortVersionString='1.0.7' if ime else '1.0.6', LSMinimumSystemVersion='14.0',
+             CFBundleIconFile='AppIcon', **version, LSMinimumSystemVersion='14.0',
              NSPrincipalClass='NSApplication', CFBundleDevelopmentRegion='zh-Hans')
     if ime:
         key = identifier + '.Hans'

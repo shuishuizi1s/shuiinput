@@ -10,7 +10,12 @@ final class EnglishTyping {
         session = EnglishCorrectionSession()
     }
 
-    func insert(_ text: String, into proxy: UITextDocumentProxy, strength: CorrectionStrength, touch: LetterTouch?) {
+    func insert(_ text: String, into proxy: UITextDocumentProxy, strength: @autoclosure () -> CorrectionStrength, touch: LetterTouch?) {
+        if text == "\n", !session.hasPendingEdit {
+            proxy.insertText(text)
+            return
+        }
+        let strength = strength()
         guard strength != .off, allowsCorrection(proxy) else {
             reset()
             proxy.insertText(text)
@@ -37,6 +42,11 @@ final class EnglishTyping {
     }
 
     func backspace(in proxy: UITextDocumentProxy) {
+        // Avoid synchronous host reads on every delete in a burst or long hold.
+        guard session.hasPendingEdit else {
+            proxy.deleteBackward()
+            return
+        }
         guard allowsCorrection(proxy), let before = proxy.documentContextBeforeInput else {
             reset()
             proxy.deleteBackward()

@@ -122,6 +122,13 @@ static SSRimeCandidateObjC *SSCopyCandidate(RimeCandidate item, NSInteger index)
     return ok;
 }
 
+- (void)setOption:(NSString *)option value:(BOOL)value {
+    if (![self ensureSession] || !option.length) {
+        return;
+    }
+    rime_get_api()->set_option(_sessionId, option.UTF8String, value ? True : False);
+}
+
 - (nullable NSString *)consumeCommitText {
     if (_sessionId == 0) {
         return nil;

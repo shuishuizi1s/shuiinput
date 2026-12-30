@@ -23,7 +23,7 @@ extension RimeEngineTests {
                 if ranked.first?.text == expected { after += 1 }
                 else { misses.append(expected + "→" + (ranked.first?.text ?? "")) }
                 if ranked.prefix(3).contains(where: { $0.text == expected }) { topThree += 1 }
-                XCTAssertEqual(ranked.filter { !$0.isT9Sentence }, original)
+                XCTAssertEqual(ranked.filter { !$0.isT9Sentence && !$0.isT9SentencePrefix }, original)
                 for item in ranked where item.isT9Sentence {
                     let reading = try XCTUnwrap(item.comment)
                     XCTAssertEqual(T9PinyinSession.digits(for: reading), digits)

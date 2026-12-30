@@ -4,12 +4,6 @@ import ShuiShuiCloudSuggestions
 import ShuiShuiLogic
 import ShuiShuiRimeEngine
 
-enum MacCandidateStyle: String, CaseIterable {
-  case frostedSeamless
-  case seamlessGrid
-  case verticalSeamless
-}
-
 private extension RGBAColor {
   func nsColor(alpha overrideAlpha: CGFloat? = nil) -> NSColor {
     NSColor(srgbRed: r, green: g, blue: b, alpha: overrideAlpha ?? a)
@@ -21,7 +15,7 @@ private final class CandidateButton: NSButton {
   var isChosen = false { didSet { updateFill() } }
   var normalColor: CGColor = NSColor.clear.cgColor
   var hoverColor: CGColor = NSColor.clear.cgColor
-  var chosenColor: CGColor = NSColor.controlAccentColor.cgColor
+  var pillCornerRadius: CGFloat = 0 { didSet { updateFill() } }
   private var hovered = false { didSet { updateFill() } }
   private var tracker: NSTrackingArea?
 
@@ -40,7 +34,184 @@ private final class CandidateButton: NSButton {
 
   func updateFill() {
     wantsLayer = true
-    layer?.backgroundColor = isChosen ? chosenColor : (hovered ? hoverColor : normalColor)
+    layer?.cornerRadius = pillCornerRadius
+    layer?.cornerCurve = .continuous
+    layer?.masksToBounds = pillCornerRadius > 0
+    layer?.backgroundColor = isChosen ? NSColor.clear.cgColor : (hovered ? hoverColor : normalColor)
+  }
+}
+
+@MainActor
+private final class SelectionHighlightView: NSView {
+  private static let expoOut = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
+
+  private let pillLayer = CALayer()
+  private let clipLayer = CALayer()
+  private let sheenLayer = CAGradientLayer()
+  private let rimLayer = CALayer()
+  private var hasPlacedPill = false
+
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    wantsLayer = true
+    layer?.masksToBounds = false
+
+    pillLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+    pillLayer.masksToBounds = false
+    pillLayer.shadowOffset = CGSize(width: 0, height: -1)
+    pillLayer.shadowRadius = 4
+    pillLayer.shadowOpacity = 0
+
+    clipLayer.masksToBounds = true
+    clipLayer.cornerCurve = .continuous
+
+    sheenLayer.colors = [
+      NSColor.white.withAlphaComponent(0.0).cgColor,
+      NSColor.white.withAlphaComponent(0.42).cgColor,
+      NSColor.white.withAlphaComponent(0.0).cgColor,
+    ]
+    sheenLayer.locations = [0.18, 0.5, 0.82]
+    sheenLayer.startPoint = CGPoint(x: 0.0, y: 0.25)
+    sheenLayer.endPoint = CGPoint(x: 1.0, y: 0.75)
+    sheenLayer.opacity = 0
+
+    rimLayer.backgroundColor = NSColor.white.withAlphaComponent(0.24).cgColor
+
+    clipLayer.addSublayer(sheenLayer)
+    clipLayer.addSublayer(rimLayer)
+    pillLayer.addSublayer(clipLayer)
+    layer?.addSublayer(pillLayer)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  func reset() {
+    pillLayer.removeAllAnimations()
+    clipLayer.removeAllAnimations()
+    sheenLayer.removeAllAnimations()
+    hasPlacedPill = false
+  }
+
+  func update(
+    to targetRect: NSRect, fillColor: CGColor, cornerRadius: CGFloat,
+    capsule: Bool, animated: Bool, duration: CFTimeInterval,
+    withMagneticSheen: Bool, direction: CGFloat
+  ) {
+    let targetPos = CGPoint(x: targetRect.midX, y: targetRect.midY)
+    let targetBounds = CGRect(origin: .zero, size: targetRect.size)
+
+    let fromPos: CGPoint
+    let fromBounds: CGRect
+    if hasPlacedPill, let pres = pillLayer.presentation() {
+      fromPos = pres.position
+      fromBounds = pres.bounds
+    } else {
+      fromPos = pillLayer.position
+      fromBounds = pillLayer.bounds
+    }
+
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    pillLayer.backgroundColor = fillColor
+    pillLayer.cornerRadius = cornerRadius
+    pillLayer.cornerCurve = .continuous
+    pillLayer.shadowColor = fillColor
+    pillLayer.shadowOpacity = capsule ? 0.26 : 0.0
+    pillLayer.shadowRadius = capsule ? 4.5 : 0.0
+    pillLayer.position = targetPos
+    pillLayer.bounds = targetBounds
+
+    clipLayer.cornerRadius = cornerRadius
+    clipLayer.frame = targetBounds
+    rimLayer.frame = CGRect(x: 0, y: max(0, targetBounds.height - 0.5), width: targetBounds.width, height: 0.5)
+    rimLayer.isHidden = !capsule
+    sheenLayer.frame = targetBounds.insetBy(dx: -4, dy: -2)
+    CATransaction.commit()
+
+    let shouldAnimate =
+      animated && hasPlacedPill
+      && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+      && (hypot(targetPos.x - fromPos.x, targetPos.y - fromPos.y) > 0.5
+        || abs(targetBounds.width - fromBounds.width) > 0.5
+        || abs(targetBounds.height - fromBounds.height) > 0.5)
+
+    hasPlacedPill = true
+    guard shouldAnimate else {
+      pillLayer.removeAllAnimations()
+      clipLayer.removeAllAnimations()
+      sheenLayer.removeAllAnimations()
+      return
+    }
+
+    let posAnim = CABasicAnimation(keyPath: "position")
+    posAnim.fromValue = NSValue(point: fromPos)
+    posAnim.toValue = NSValue(point: targetPos)
+
+    let boundsAnim = CABasicAnimation(keyPath: "bounds")
+    boundsAnim.fromValue = NSValue(rect: fromBounds)
+    boundsAnim.toValue = NSValue(rect: targetBounds)
+
+    let moveGroup = CAAnimationGroup()
+    moveGroup.animations = [posAnim, boundsAnim]
+    moveGroup.duration = duration
+    moveGroup.timingFunction = Self.expoOut
+    pillLayer.add(moveGroup, forKey: "selectionGlide")
+
+    let clipBoundsAnim = CABasicAnimation(keyPath: "bounds")
+    clipBoundsAnim.fromValue = NSValue(rect: fromBounds)
+    clipBoundsAnim.toValue = NSValue(rect: targetBounds)
+    let clipPosAnim = CABasicAnimation(keyPath: "position")
+    clipPosAnim.fromValue = NSValue(point: CGPoint(x: fromBounds.midX, y: fromBounds.midY))
+    clipPosAnim.toValue = NSValue(point: CGPoint(x: targetBounds.midX, y: targetBounds.midY))
+    let clipGroup = CAAnimationGroup()
+    clipGroup.animations = [clipBoundsAnim, clipPosAnim]
+    clipGroup.duration = duration
+    clipGroup.timingFunction = Self.expoOut
+    clipLayer.add(clipGroup, forKey: "clipGlide")
+
+    guard withMagneticSheen else {
+      sheenLayer.removeAllAnimations()
+      return
+    }
+
+    let travel = max(targetBounds.width, fromBounds.width) * 0.65
+    let fromX = targetBounds.midX - direction * travel
+    let toX = targetBounds.midX + direction * travel
+
+    let sheenMove = CABasicAnimation(keyPath: "position.x")
+    sheenMove.fromValue = fromX
+    sheenMove.toValue = toX
+
+    let sheenOpacity = CAKeyframeAnimation(keyPath: "opacity")
+    sheenOpacity.values = [0.0, 0.92, 0.0]
+    sheenOpacity.keyTimes = [0.0, 0.35, 1.0]
+
+    let sheenGroup = CAAnimationGroup()
+    sheenGroup.animations = [sheenMove, sheenOpacity]
+    sheenGroup.duration = duration + 0.025
+    sheenGroup.timingFunction = Self.expoOut
+    sheenLayer.add(sheenGroup, forKey: "magneticSheen")
+
+    let baseOpacity: Float = capsule ? 0.26 : 0.0
+    let peakOpacity: Float = capsule ? 0.66 : 0.45
+    let glowOpacity = CAKeyframeAnimation(keyPath: "shadowOpacity")
+    glowOpacity.values = [baseOpacity, peakOpacity, baseOpacity]
+    glowOpacity.keyTimes = [0.0, 0.32, 1.0]
+    glowOpacity.duration = duration + 0.015
+    glowOpacity.timingFunction = Self.expoOut
+
+    let baseRadius: CGFloat = capsule ? 4.5 : 0.0
+    let glowRadius = CAKeyframeAnimation(keyPath: "shadowRadius")
+    glowRadius.values = [baseRadius, 12.0, baseRadius]
+    glowRadius.keyTimes = [0.0, 0.32, 1.0]
+    glowRadius.duration = duration + 0.015
+    glowRadius.timingFunction = Self.expoOut
+
+    pillLayer.add(glowOpacity, forKey: "magneticGlowOpacity")
+    pillLayer.add(glowRadius, forKey: "magneticGlowRadius")
   }
 }
 
@@ -49,10 +220,15 @@ private final class PageControlView: NSView {
   var onStep: ((Int) -> Void)?
   var hasPrev = false
   var hasNext = false
+  private var hoverColor: CGColor = NSColor.clear.cgColor
+  private var pillCornerRadius: CGFloat = 0
+  private var hovered = false { didSet { updateBackground() } }
+  private var tracker: NSTrackingArea?
   private let label = NSTextField(labelWithString: "")
 
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
+    wantsLayer = true
     label.alignment = .right
     label.lineBreakMode = .byClipping
     addSubview(label)
@@ -61,14 +237,45 @@ private final class PageControlView: NSView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }
 
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let tracker { removeTrackingArea(tracker) }
+    let area = NSTrackingArea(
+      rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+      owner: self, userInfo: nil)
+    addTrackingArea(area)
+    tracker = area
+  }
+
+  override func mouseEntered(with event: NSEvent) { hovered = true }
+  override func mouseExited(with event: NSEvent) { hovered = false }
+
+  private func updateBackground() {
+    layer?.cornerRadius = pillCornerRadius
+    layer?.cornerCurve = .continuous
+    layer?.masksToBounds = pillCornerRadius > 0
+    layer?.backgroundColor = hovered ? hoverColor : NSColor.clear.cgColor
+  }
+
   func configure(
     page: Int, totalPages: Int?, hasPrev: Bool, hasNext: Bool, color: NSColor,
-    rowHeight: CGFloat = 26, compact: Bool = false
+    rowHeight: CGFloat = 26, compact: Bool = false, capsule: Bool = false,
+    hoverColor: CGColor = NSColor.clear.cgColor
   ) {
     self.hasPrev = hasPrev
     self.hasNext = hasNext
+    self.hoverColor = hoverColor
+    self.pillCornerRadius = capsule ? 8 : 0
+    self.hovered = false
+    updateBackground()
     let text: String
-    if compact {
+    if capsule {
+      if hasPrev && hasNext {
+        text = "‹ ›"
+      } else {
+        text = hasNext ? "›" : "‹"
+      }
+    } else if compact {
       text = hasNext ? "›" : "‹"
     } else {
       let left = hasPrev ? "‹ " : ""
@@ -77,20 +284,28 @@ private final class PageControlView: NSView {
       text = left + mid + right
     }
     label.usesSingleLineMode = true
-    label.alignment = compact ? .center : .right
+    label.alignment = (compact || capsule) ? .center : .right
     label.attributedStringValue = NSAttributedString(
       string: text,
       attributes: [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: compact ? 13 : 11.5, weight: .medium),
+        .font: NSFont.monospacedDigitSystemFont(
+          ofSize: capsule ? 14 : (compact ? 13 : 11.5), weight: .medium),
         .foregroundColor: color,
       ])
     let fit = label.fittingSize
-    let width = compact ? 28 : ceil(fit.width) + 6
+    let width: CGFloat
+    if capsule {
+      width = max(hasPrev && hasNext ? 34 : 24, ceil(fit.width) + 8)
+    } else if compact {
+      width = max(28, ceil(fit.width) + 6)
+    } else {
+      width = ceil(fit.width) + 6
+    }
     let height = ceil(fit.height)
     frame.size = NSSize(width: width, height: rowHeight)
     label.frame = NSRect(
-      x: compact ? 0 : 3, y: floor((rowHeight - height) / 2),
-      width: compact ? width : width - 6, height: height)
+      x: (compact || capsule) ? 0 : 3, y: floor((rowHeight - height) / 2),
+      width: (compact || capsule) ? width : width - 6, height: height)
   }
 
   override func mouseDown(with event: NSEvent) {
@@ -110,11 +325,24 @@ private final class PageControlView: NSView {
 @MainActor
 final class CandidateWindow: NSPanel {
   private static let cornerRadius: CGFloat = 10
+  private static let capsuleCornerRadius: CGFloat = 12
+  private static let capsulePillRadius: CGFloat = 8
+  private static let capsulePadding: CGFloat = 4
+  private static let capsulePillHeight: CGFloat = 30
+  private static let capsulePillGap: CGFloat = 2
   private static let headerHeight: CGFloat = 26
   private static let rowHeight: CGFloat = 36
   private static let verticalRowHeight: CGFloat = 33
 
+  private static let expoOutTiming = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
+  private static let resizeSpringStiffness: CGFloat = 460
+  private static let resizeSpringDamping: CGFloat = 31
+  private static let resizeSpringMass: CGFloat = 0.9
+  private static let resizeOvershootHeadroom: CGFloat = 8
+
+  private let rootContainer = NSView()
   private let surface = NSView()
+  private let selectionHighlight = SelectionHighlightView()
   private let headerBar = NSView()
   private let preeditLabel = NSTextField(labelWithString: "")
   private let modeLabel = NSTextField(labelWithString: "")
@@ -125,6 +353,19 @@ final class CandidateWindow: NSPanel {
   private var candidateButtons = [CandidateButton]()
   private var visualEffectView: NSVisualEffectView?
   private var glassHost: NSView?
+
+  // Animation continuity state
+  private var lastPresentedStyle: MacCandidateStyle?
+  private var lastPageStart: Int?
+  private var lastSelectedIndex: Int?
+  private var lastPrimaryText: String?
+  private var lastTargetFrame: NSRect = .zero
+  private var animatedShellSize: NSSize = .zero
+  private var resizeVelocity: CGPoint = .zero
+  private var resizeTargetFrame: NSRect = .zero
+  private var resizeHostFrame: NSRect = .zero
+  private var resizeLastTick: CFTimeInterval = 0
+  private var resizeTimer: Timer?
 
   var select: ((Int) -> Void)?
   var pageStep: ((Int) -> Void)?
@@ -140,6 +381,10 @@ final class CandidateWindow: NSPanel {
     level = .popUpMenu
     hasShadow = true
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+
+    rootContainer.wantsLayer = true
+    rootContainer.layer?.backgroundColor = NSColor.clear.cgColor
+    rootContainer.layer?.masksToBounds = false
 
     surface.wantsLayer = true
     surface.layer?.cornerRadius = Self.cornerRadius
@@ -158,18 +403,24 @@ final class CandidateWindow: NSPanel {
     headerBar.addSubview(preeditLabel)
     headerBar.addSubview(modeLabel)
     pageTray.addSubview(pageControl)
+    surface.addSubview(selectionHighlight)
     surface.addSubview(headerBar)
     surface.addSubview(pageTray)
     surface.layer?.addSublayer(headerDivider)
 
+    let darkAppearance = NSAppearance(named: .darkAqua)
+    appearance = darkAppearance
+
     let blur = NSVisualEffectView()
+    blur.appearance = darkAppearance
     blur.material = .hudWindow
     blur.blendingMode = .behindWindow
     blur.state = .active
     blur.wantsLayer = true
     blur.layer?.cornerRadius = Self.cornerRadius
     blur.layer?.masksToBounds = true
-    contentView = blur
+    rootContainer.addSubview(blur)
+    contentView = rootContainer
     visualEffectView = blur
 
     if #available(macOS 26.0, *) {
@@ -184,6 +435,173 @@ final class CandidateWindow: NSPanel {
     } else {
       blur.addSubview(surface)
     }
+  }
+
+  override func orderOut(_ sender: Any?) {
+    stopResizeAnimation()
+    selectionHighlight.reset()
+    lastPresentedStyle = nil
+    lastPageStart = nil
+    lastSelectedIndex = nil
+    lastPrimaryText = nil
+    lastTargetFrame = .zero
+    animatedShellSize = .zero
+    super.orderOut(sender)
+  }
+
+  private func stopResizeAnimation() {
+    resizeTimer?.invalidate()
+    resizeTimer = nil
+    resizeVelocity = .zero
+  }
+
+  private func applyShellSize(_ shellSize: NSSize, hostSize: NSSize) {
+    let clampedW = max(1, min(shellSize.width, hostSize.width))
+    let clampedH = max(1, min(shellSize.height, hostSize.height))
+    let originY = max(0, hostSize.height - clampedH)
+    let shellRect = NSRect(x: 0, y: originY, width: clampedW, height: clampedH)
+    visualEffectView?.frame = shellRect
+    glassHost?.frame = NSRect(origin: .zero, size: shellRect.size)
+  }
+
+  private func updateWindowFrame(
+    targetFrame: NSRect, bounds: NSRect, animateResize: Bool
+  ) {
+    let targetSize = targetFrame.size
+    let canAnimate =
+      animateResize
+      && animatedShellSize.width > 0 && animatedShellSize.height > 0
+      && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+      && abs(targetFrame.minX - lastTargetFrame.minX) <= 24
+      && abs(targetFrame.maxY - lastTargetFrame.maxY) <= 24
+      && (abs(targetSize.width - animatedShellSize.width) > 0.5
+        || abs(targetSize.height - animatedShellSize.height) > 0.5)
+
+    lastTargetFrame = targetFrame
+    resizeTargetFrame = targetFrame
+
+    guard canAnimate else {
+      stopResizeAnimation()
+      animatedShellSize = targetSize
+      resizeHostFrame = targetFrame
+      setFrame(targetFrame, display: false)
+      rootContainer.frame = NSRect(origin: .zero, size: targetSize)
+      applyShellSize(targetSize, hostSize: targetSize)
+      surface.frame = NSRect(origin: .zero, size: targetSize)
+      selectionHighlight.frame = NSRect(origin: .zero, size: targetSize)
+      return
+    }
+
+    // Reserve enough window width/height for current + target + spring overshoot, clamped to screen.
+    let desiredW = max(animatedShellSize.width, targetSize.width) + Self.resizeOvershootHeadroom
+    let desiredH = max(animatedShellSize.height, targetSize.height) + Self.resizeOvershootHeadroom
+    let hostW = min(bounds.maxX - targetFrame.minX, desiredW)
+    let hostH = min(targetFrame.maxY - bounds.minY, desiredH)
+    let finalHostW = max(targetSize.width, hostW)
+    let finalHostH = max(targetSize.height, hostH)
+    let hostOriginX = min(targetFrame.minX, bounds.maxX - finalHostW)
+    let hostOriginY = max(bounds.minY, targetFrame.maxY - finalHostH)
+    let hostFrame = NSRect(x: hostOriginX, y: hostOriginY, width: finalHostW, height: finalHostH)
+
+    resizeHostFrame = hostFrame
+    setFrame(hostFrame, display: false)
+    rootContainer.frame = NSRect(origin: .zero, size: hostFrame.size)
+    applyShellSize(animatedShellSize, hostSize: hostFrame.size)
+    surface.frame = NSRect(origin: .zero, size: targetSize)
+    selectionHighlight.frame = NSRect(origin: .zero, size: targetSize)
+
+    resizeLastTick = CACurrentMediaTime()
+    if resizeTimer == nil {
+      let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
+        MainActor.assumeIsolated {
+          self?.stepResizeSpring()
+        }
+      }
+      RunLoop.main.add(timer, forMode: .common)
+      resizeTimer = timer
+    }
+  }
+
+  private func stepResizeSpring() {
+    guard isVisible else {
+      stopResizeAnimation()
+      return
+    }
+    let now = CACurrentMediaTime()
+    let dt = CGFloat(min(1.0 / 30.0, max(1.0 / 240.0, now - resizeLastTick)))
+    resizeLastTick = now
+
+    let targetW = resizeTargetFrame.width
+    let targetH = resizeTargetFrame.height
+    let k = Self.resizeSpringStiffness
+    let c = Self.resizeSpringDamping
+    let m = Self.resizeSpringMass
+
+    let fw = -k * (animatedShellSize.width - targetW) - c * resizeVelocity.x
+    resizeVelocity.x += (fw / m) * dt
+    animatedShellSize.width += resizeVelocity.x * dt
+
+    let fh = -k * (animatedShellSize.height - targetH) - c * resizeVelocity.y
+    resizeVelocity.y += (fh / m) * dt
+    animatedShellSize.height += resizeVelocity.y * dt
+
+    let settled =
+      abs(animatedShellSize.width - targetW) < 0.25
+      && abs(animatedShellSize.height - targetH) < 0.25
+      && abs(resizeVelocity.x) < 1.0
+      && abs(resizeVelocity.y) < 1.0
+
+    if settled {
+      stopResizeAnimation()
+      animatedShellSize = resizeTargetFrame.size
+      resizeHostFrame = resizeTargetFrame
+      setFrame(resizeTargetFrame, display: false)
+      rootContainer.frame = NSRect(origin: .zero, size: resizeTargetFrame.size)
+      applyShellSize(resizeTargetFrame.size, hostSize: resizeTargetFrame.size)
+      invalidateShadow()
+    } else {
+      applyShellSize(animatedShellSize, hostSize: resizeHostFrame.size)
+      invalidateShadow()
+    }
+  }
+
+  private static func centeredScaleTransform(_ scale: CGFloat, size: CGSize) -> CATransform3D {
+    let cx = size.width * 0.5
+    let cy = size.height * 0.5
+    var t = CATransform3DIdentity
+    t = CATransform3DTranslate(t, cx, cy, 0)
+    t = CATransform3DScale(t, scale, scale, 1)
+    t = CATransform3DTranslate(t, -cx, -cy, 0)
+    return t
+  }
+
+  private func animateSelectedWordSettle(_ button: CandidateButton) {
+    guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let layer = button.layer else {
+      return
+    }
+    let size = button.bounds.size
+    let anim = CAKeyframeAnimation(keyPath: "transform")
+    anim.values = [
+      NSValue(caTransform3D: Self.centeredScaleTransform(0.965, size: size)),
+      NSValue(caTransform3D: Self.centeredScaleTransform(1.015, size: size)),
+      NSValue(caTransform3D: CATransform3DIdentity),
+    ]
+    anim.keyTimes = [0.0, 0.62, 1.0]
+    anim.duration = 0.15
+    anim.timingFunction = Self.expoOutTiming
+    layer.add(anim, forKey: "selectedWordSettle")
+  }
+
+  private func animatePrimaryWordFade(_ button: CandidateButton) {
+    guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let layer = button.layer else {
+      return
+    }
+    let fade = CABasicAnimation(keyPath: "opacity")
+    fade.fromValue = 0.28
+    fade.toValue = 1.0
+    fade.duration = 0.095
+    fade.timingFunction = Self.expoOutTiming
+    layer.add(fade, forKey: "primaryWordFade")
   }
   @objc private func pick(_ sender: NSButton) { select?(sender.tag) }
   // A zero-width caret is valid. Some clients return an empty or off-screen
@@ -223,49 +641,76 @@ final class CandidateWindow: NSPanel {
     return NSRect(origin: origin, size: size)
   }
 
-  private func applyTheme(style: MacCandidateStyle, scale: CGFloat) -> KeyboardThemeTokens {
-    let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+  private func applyTheme(style: MacCandidateStyle, scale: CGFloat) -> (KeyboardThemeTokens, Bool) {
+    let isDark: Bool
+    if style == .floatingCapsule {
+      appearance = nil
+      visualEffectView?.appearance = nil
+      isDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    } else {
+      let darkAppearance = NSAppearance(named: .darkAqua)
+      appearance = darkAppearance
+      visualEffectView?.appearance = darkAppearance
+      isDark = true
+    }
+
     let tokens = KeyboardThemeTokens.tokens(style: .seamlessGrid, isDark: isDark)
     let hairline = 1.0 / max(1.0, scale)
-    let radius: CGFloat = style == .seamlessGrid ? 8 : Self.cornerRadius
-    let lineAlpha: CGFloat =
-      style == .seamlessGrid ? (isDark ? 0.24 : 0.20) : (isDark ? 0.20 : 0.14)
-    let lineColor = tokens.hairlineDivider.nsColor(alpha: lineAlpha).cgColor
+    let radius: CGFloat
+    switch style {
+    case .floatingCapsule: radius = Self.capsuleCornerRadius
+    case .seamlessGrid: radius = 8
+    case .frostedSeamless, .verticalSeamless: radius = Self.cornerRadius
+    }
 
     surface.layer?.cornerRadius = radius
+    surface.layer?.cornerCurve = .continuous
     if let blur = visualEffectView {
-      blur.material = style == .seamlessGrid ? .popover : .hudWindow
+      blur.material = style == .floatingCapsule ? .popover : .hudWindow
       blur.layer?.cornerRadius = radius
+      blur.layer?.cornerCurve = .continuous
       blur.layer?.borderWidth = hairline
-      blur.layer?.borderColor =
-        (isDark ? NSColor.white.withAlphaComponent(0.18) : NSColor.black.withAlphaComponent(0.10))
-        .cgColor
+      if style == .floatingCapsule {
+        blur.layer?.borderColor =
+          (isDark
+            ? NSColor.white.withAlphaComponent(0.16)
+            : NSColor.black.withAlphaComponent(0.12)
+          ).cgColor
+      } else {
+        blur.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+      }
     }
     if #available(macOS 26.0, *), let glass = glassHost as? NSGlassEffectView {
       glass.cornerRadius = radius
-      glass.tintColor =
-        style == .seamlessGrid
-        ? tokens.keyBackground.nsColor(alpha: isDark ? 0.14 : 0.22)
-        : nil
+      glass.tintColor = nil
     }
 
-    // Keep the candidate area transparent so the behind-window frosted/Liquid Glass shines through.
-    surface.layer?.backgroundColor =
-      style == .seamlessGrid
-      ? tokens.keyBackground.nsColor(alpha: isDark ? 0.12 : 0.20).cgColor
-      : NSColor.clear.cgColor
-    let trayAlpha: CGFloat =
-      style == .seamlessGrid ? (isDark ? 0.24 : 0.30) : (isDark ? 0.12 : 0.14)
-    headerBar.layer?.backgroundColor = tokens.keyboardBackground.nsColor(alpha: trayAlpha).cgColor
-    pageTray.layer?.backgroundColor = tokens.keyboardBackground.nsColor(alpha: trayAlpha).cgColor
-    headerDivider.backgroundColor = lineColor
-    return tokens
+    if style == .floatingCapsule {
+      surface.layer?.backgroundColor =
+        (isDark
+          ? NSColor(srgbRed: 0.14, green: 0.14, blue: 0.155, alpha: 0.64)
+          : NSColor(srgbRed: 0.965, green: 0.965, blue: 0.973, alpha: 0.72)
+        ).cgColor
+      headerBar.layer?.backgroundColor = NSColor.clear.cgColor
+      pageTray.layer?.backgroundColor = NSColor.clear.cgColor
+      headerDivider.backgroundColor = NSColor.clear.cgColor
+    } else {
+      let lineColor = NSColor.white.withAlphaComponent(style == .seamlessGrid ? 0.16 : 0.13).cgColor
+      // Pure #000000 black translucent tint over behind-window frosted blur.
+      surface.layer?.backgroundColor =
+        NSColor.black.withAlphaComponent(style == .seamlessGrid ? 0.80 : 0.72).cgColor
+      let trayBg = NSColor.black.withAlphaComponent(style == .seamlessGrid ? 0.34 : 0.26).cgColor
+      headerBar.layer?.backgroundColor = trayBg
+      pageTray.layer?.backgroundColor = trayBg
+      headerDivider.backgroundColor = lineColor
+    }
+    return (tokens, isDark)
   }
 
   func show(
     _ items: [Candidate], start: Int, current: Int, client: IMKTextInput,
     preedit: String = "", modeText: String = "", hasMorePages: Bool = false,
-    style: MacCandidateStyle = .frostedSeamless
+    style: MacCandidateStyle = .floatingCapsule, showWubiCodes: Bool = false
   ) {
     guard items.indices.contains(start) else {
       orderOut(nil)
@@ -274,8 +719,11 @@ final class CandidateWindow: NSPanel {
     let (caret, bounds) = anchor(client)
     let scale = screen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
     let hairline = 1.0 / max(1.0, scale)
-    let tokens = applyTheme(style: style, scale: scale)
-    let isDark = tokens.isDark
+    let (tokens, isDark) = applyTheme(style: style, scale: scale)
+    let isContinuousSameStyle = isVisible && lastPresentedStyle == style
+    if !isContinuousSameStyle {
+      selectionHighlight.reset()
+    }
 
     candidateButtons.forEach { $0.removeFromSuperview() }
     candidateButtons.removeAll(keepingCapacity: true)
@@ -283,14 +731,48 @@ final class CandidateWindow: NSPanel {
     cellDividers.removeAll(keepingCapacity: true)
 
     let pageItems = Array(items.dropFirst(start).prefix(5))
-    let primaryColor = tokens.primaryText.nsColor()
-    let secondaryColor = tokens.secondaryText.nsColor()
-    let accentFill = tokens.accentBackground.nsColor(alpha: isDark ? 0.88 : 0.90).cgColor
-    let hoverFill = tokens.keyPressedBackground.nsColor().cgColor
-    let accentText = tokens.accentText.nsColor()
-    let lineAlpha: CGFloat =
-      style == .seamlessGrid ? (isDark ? 0.22 : 0.20) : (isDark ? 0.16 : 0.13)
-    let lineColor = tokens.hairlineDivider.nsColor(alpha: lineAlpha).cgColor
+    let primaryColor: NSColor
+    let secondaryColor: NSColor
+    let accentFill: CGColor
+    let hoverFill: CGColor
+    let accentText: NSColor
+    if style == .floatingCapsule {
+      primaryColor =
+        isDark
+        ? NSColor(srgbRed: 0.96, green: 0.96, blue: 0.97, alpha: 1.0)
+        : NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1.0)
+      secondaryColor =
+        isDark
+        ? NSColor(srgbRed: 0.922, green: 0.922, blue: 0.961, alpha: 0.54)
+        : NSColor(srgbRed: 0.235, green: 0.235, blue: 0.263, alpha: 0.56)
+      accentFill =
+        (isDark
+          ? NSColor(srgbRed: 0.04, green: 0.518, blue: 1.0, alpha: 1.0)
+          : NSColor(srgbRed: 0.0, green: 0.478, blue: 1.0, alpha: 1.0)
+        ).cgColor
+      hoverFill =
+        (isDark
+          ? NSColor.white.withAlphaComponent(0.12)
+          : NSColor.black.withAlphaComponent(0.075)
+        ).cgColor
+      accentText = NSColor.white
+    } else {
+      primaryColor = NSColor(srgbRed: 0.97, green: 0.98, blue: 0.99, alpha: 1.0)
+      secondaryColor = NSColor(srgbRed: 0.92, green: 0.94, blue: 0.98, alpha: 0.62)
+      accentFill = tokens.accentBackground.nsColor(alpha: 0.92).cgColor
+      hoverFill = NSColor.white.withAlphaComponent(0.10).cgColor
+      accentText = tokens.accentText.nsColor()
+    }
+    let lineColor = NSColor.white.withAlphaComponent(style == .seamlessGrid ? 0.15 : 0.12).cgColor
+
+    func candidateButton(_ i: Int, _ item: Candidate) -> CandidateButton {
+      makeCandidateButton(
+        index: i, tag: i + start, text: item.text, wubiCodes: showWubiCodes ? item.comment : nil,
+        chosen: i + start == current, primaryColor: primaryColor, secondaryColor: secondaryColor,
+        accentText: accentText, accentFill: accentFill, hoverFill: hoverFill,
+        alignment: style == .verticalSeamless ? .left : .center,
+        capsule: style == .floatingCapsule, isURL: item.isURLCandidate)
+    }
 
     let hasPrev = start > 0
     let hasNext = start + 5 < items.count || hasMorePages
@@ -311,7 +793,65 @@ final class CandidateWindow: NSPanel {
     let preeditW = ceil(max(preeditLabel.frame.width, preeditAttr.size().width + 8))
     let preeditH = ceil(max(preeditLabel.frame.height, preeditAttr.size().height + 2))
 
-    if style == .seamlessGrid {
+    preeditLabel.isHidden = style == .floatingCapsule || preeditDisplay.isEmpty
+    if style == .floatingCapsule {
+      // Single-row adaptive frosted capsule with concentric rounded pills and no dividers.
+      let pad = Self.capsulePadding
+      let pillH = Self.capsulePillHeight
+      let gap = Self.capsulePillGap
+      let barH = pillH + pad * 2
+
+      headerBar.isHidden = true
+      headerDivider.isHidden = true
+      modeLabel.isHidden = true
+      pageTray.isHidden = !showPaging
+      pageControl.isHidden = !showPaging
+
+      if showPaging {
+        pageControl.configure(
+          page: currentPage, totalPages: totalPages, hasPrev: hasPrev, hasNext: hasNext,
+          color: secondaryColor, rowHeight: pillH, compact: false, capsule: true,
+          hoverColor: hoverFill)
+      }
+      let pagerGap: CGFloat = showPaging ? gap : 0
+      let rightW: CGFloat = showPaging ? pageControl.frame.width : 0
+      let totalGaps = CGFloat(max(0, pageItems.count - 1)) * gap + pagerGap
+      let availableForPills = max(200, bounds.width - 16 - pad * 2 - rightW - totalGaps)
+      let limit = max(64, floor(availableForPills / CGFloat(max(1, pageItems.count))))
+
+      var widths = [CGFloat]()
+      for (i, item) in pageItems.enumerated() {
+        let button = candidateButton(i, item)
+        let titleW = ceil(button.attributedTitle.size().width)
+        let natural = max(44, titleW + 20)
+        widths.append(max(titleW, min(limit, natural)))
+        surface.addSubview(button)
+        candidateButtons.append(button)
+      }
+
+      let contentWidth = widths.reduce(0, +) + totalGaps + rightW
+      let totalWidth = min(bounds.width - 16, contentWidth + pad * 2)
+      let size = NSSize(width: totalWidth, height: barH)
+
+      updateWindowFrame(
+        targetFrame: Self.placement(size: size, caret: caret, bounds: bounds),
+        bounds: bounds, animateResize: isContinuousSameStyle)
+
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+
+      var x = pad
+      for (i, button) in candidateButtons.enumerated() {
+        let w = floor(widths[i])
+        button.frame = NSRect(x: x, y: pad, width: w, height: pillH)
+        x += w + gap
+      }
+      if showPaging {
+        pageTray.frame = NSRect(x: totalWidth - pad - rightW, y: pad, width: rightW, height: pillH)
+        pageControl.frame = NSRect(x: 0, y: 0, width: rightW, height: pillH)
+      }
+      CATransaction.commit()
+    } else if style == .seamlessGrid {
       // Plan A: Single-row seamless grid [preedit tray | 1..5 candidates | optional page cell]
       modeLabel.isHidden = true
       let maxLeft = max(220, floor(bounds.width * 0.40))
@@ -327,13 +867,10 @@ final class CandidateWindow: NSPanel {
       let limit = max(60, floor((bounds.width - 16 - leftW - rightW) / 5))
       var widths = [CGFloat]()
       for (i, item) in pageItems.enumerated() {
-        let button = makeCandidateButton(
-          index: i, tag: i + start, text: item.text, chosen: i + start == current,
-          primaryColor: primaryColor, secondaryColor: secondaryColor,
-          accentText: accentText, accentFill: accentFill, hoverFill: hoverFill,
-          alignment: .center)
-        let natural = ceil(button.attributedTitle.size().width) + 20
-        widths.append(min(limit, max(48, natural)))
+        let button = candidateButton(i, item)
+        let titleW = ceil(button.attributedTitle.size().width)
+        let natural = titleW + 20
+        widths.append(max(titleW, min(limit, max(48, natural))))
         surface.addSubview(button)
         candidateButtons.append(button)
       }
@@ -341,9 +878,9 @@ final class CandidateWindow: NSPanel {
       let totalWidth = min(bounds.width - 16, leftW + widths.reduce(0, +) + rightW)
       let size = NSSize(width: totalWidth, height: Self.rowHeight)
 
-      setFrame(Self.placement(size: size, caret: caret, bounds: bounds), display: false)
-      glassHost?.frame = NSRect(origin: .zero, size: size)
-      surface.frame = NSRect(origin: .zero, size: size)
+      updateWindowFrame(
+        targetFrame: Self.placement(size: size, caret: caret, bounds: bounds),
+        bounds: bounds, animateResize: isContinuousSameStyle)
 
       CATransaction.begin()
       CATransaction.setDisableActions(true)
@@ -377,8 +914,6 @@ final class CandidateWindow: NSPanel {
       CATransaction.commit()
     } else if style == .verticalSeamless {
       // Plan C: Vertical seamless list with top preedit/page header
-      headerBar.isHidden = false
-      headerDivider.isHidden = false
       pageTray.isHidden = !showPaging
       pageTray.layer?.backgroundColor = NSColor.clear.cgColor
 
@@ -401,13 +936,14 @@ final class CandidateWindow: NSPanel {
           color: secondaryColor, rowHeight: Self.headerHeight, compact: false)
       }
 
+      let showHeader = !preeditDisplay.isEmpty || showMode || showPaging
+      headerBar.isHidden = !showHeader
+      headerDivider.isHidden = !showHeader
+      preeditLabel.isHidden = preeditDisplay.isEmpty
+
       var maxRowWidth: CGFloat = 196
       for (i, item) in pageItems.enumerated() {
-        let button = makeCandidateButton(
-          index: i, tag: i + start, text: item.text, chosen: i + start == current,
-          primaryColor: primaryColor, secondaryColor: secondaryColor,
-          accentText: accentText, accentFill: accentFill, hoverFill: hoverFill,
-          alignment: .left)
+        let button = candidateButton(i, item)
         maxRowWidth = max(maxRowWidth, ceil(button.attributedTitle.size().width) + 28)
         surface.addSubview(button)
         candidateButtons.append(button)
@@ -417,41 +953,44 @@ final class CandidateWindow: NSPanel {
         (showMode ? ceil(modeFit.width) : 0)
         + (showMode && showPaging ? 8 : 0)
         + (showPaging ? pageControl.frame.width : 0)
-      let headerMinWidth = preeditW + rightClusterWidth + 36
+      let headerMinWidth: CGFloat = showHeader ? (preeditDisplay.isEmpty ? 0 : preeditW) + rightClusterWidth + 36 : 0
       let totalWidth = min(bounds.width - 16, min(480, max(maxRowWidth, headerMinWidth)))
       let rowsHeight = CGFloat(candidateButtons.count) * Self.verticalRowHeight
-      let totalHeight = Self.headerHeight + rowsHeight
+      let headerH: CGFloat = showHeader ? Self.headerHeight : 0
+      let totalHeight = headerH + rowsHeight
       let size = NSSize(width: totalWidth, height: totalHeight)
 
-      setFrame(Self.placement(size: size, caret: caret, bounds: bounds), display: false)
-      glassHost?.frame = NSRect(origin: .zero, size: size)
-      surface.frame = NSRect(origin: .zero, size: size)
+      updateWindowFrame(
+        targetFrame: Self.placement(size: size, caret: caret, bounds: bounds),
+        bounds: bounds, animateResize: isContinuousSameStyle)
 
       CATransaction.begin()
       CATransaction.setDisableActions(true)
 
-      headerBar.frame = NSRect(x: 0, y: rowsHeight, width: totalWidth, height: Self.headerHeight)
-      headerDivider.frame = NSRect(x: 0, y: rowsHeight, width: totalWidth, height: hairline)
+      if showHeader {
+        headerBar.frame = NSRect(x: 0, y: rowsHeight, width: totalWidth, height: Self.headerHeight)
+        headerDivider.frame = NSRect(x: 0, y: rowsHeight, width: totalWidth, height: hairline)
 
-      var rightEdge = totalWidth - 10
-      if showPaging {
-        pageTray.frame = NSRect(
-          x: rightEdge - pageControl.frame.width, y: rowsHeight,
-          width: pageControl.frame.width, height: Self.headerHeight)
-        pageControl.frame = NSRect(
-          x: 0, y: 0, width: pageControl.frame.width, height: Self.headerHeight)
-        rightEdge -= pageControl.frame.width + 6
+        var rightEdge = totalWidth - 10
+        if showPaging {
+          pageTray.frame = NSRect(
+            x: rightEdge - pageControl.frame.width, y: rowsHeight,
+            width: pageControl.frame.width, height: Self.headerHeight)
+          pageControl.frame = NSRect(
+            x: 0, y: 0, width: pageControl.frame.width, height: Self.headerHeight)
+          rightEdge -= pageControl.frame.width + 6
+        }
+        if showMode {
+          let mw = ceil(modeFit.width)
+          let mh = ceil(modeFit.height)
+          modeLabel.frame = NSRect(
+            x: rightEdge - mw, y: floor((Self.headerHeight - mh) / 2), width: mw, height: mh)
+          rightEdge -= mw + 8
+        }
+        preeditLabel.frame = NSRect(
+          x: 8, y: floor((Self.headerHeight - preeditH) / 2),
+          width: max(20, rightEdge - 8), height: preeditH)
       }
-      if showMode {
-        let mw = ceil(modeFit.width)
-        let mh = ceil(modeFit.height)
-        modeLabel.frame = NSRect(
-          x: rightEdge - mw, y: floor((Self.headerHeight - mh) / 2), width: mw, height: mh)
-        rightEdge -= mw + 8
-      }
-      preeditLabel.frame = NSRect(
-        x: 8, y: floor((Self.headerHeight - preeditH) / 2),
-        width: max(20, rightEdge - 8), height: preeditH)
 
       for (i, button) in candidateButtons.enumerated() {
         let y = rowsHeight - CGFloat(i + 1) * Self.verticalRowHeight
@@ -467,21 +1006,16 @@ final class CandidateWindow: NSPanel {
       CATransaction.commit()
     } else {
       // Plan B (Default): Two-tier frosted / Liquid Glass seamless horizontal grid
-      headerBar.isHidden = false
-      headerDivider.isHidden = false
       pageTray.isHidden = !showPaging
       pageTray.layer?.backgroundColor = NSColor.clear.cgColor
 
       let limit = max(60, floor((bounds.width - 24) / 5))
       var widths = [CGFloat]()
       for (i, item) in pageItems.enumerated() {
-        let button = makeCandidateButton(
-          index: i, tag: i + start, text: item.text, chosen: i + start == current,
-          primaryColor: primaryColor, secondaryColor: secondaryColor,
-          accentText: accentText, accentFill: accentFill, hoverFill: hoverFill,
-          alignment: .center)
-        let natural = ceil(button.attributedTitle.size().width) + 20
-        widths.append(min(limit, max(50, natural)))
+        let button = candidateButton(i, item)
+        let titleW = ceil(button.attributedTitle.size().width)
+        let natural = titleW + 20
+        widths.append(max(titleW, min(limit, max(50, natural))))
         surface.addSubview(button)
         candidateButtons.append(button)
       }
@@ -505,14 +1039,20 @@ final class CandidateWindow: NSPanel {
           color: secondaryColor, rowHeight: Self.headerHeight, compact: false)
       }
 
+      let showHeader = !preeditDisplay.isEmpty || showMode || showPaging
+      headerBar.isHidden = !showHeader
+      headerDivider.isHidden = !showHeader
+      preeditLabel.isHidden = preeditDisplay.isEmpty
+
       let rightClusterWidth =
         (showMode ? ceil(modeFit.width) : 0)
         + (showMode && showPaging ? 8 : 0)
         + (showPaging ? pageControl.frame.width : 0)
-      let headerMinWidth = preeditW + rightClusterWidth + 36
+      let headerMinWidth: CGFloat = showHeader ? (preeditDisplay.isEmpty ? 0 : preeditW) + rightClusterWidth + 36 : 0
       let rowSum = widths.reduce(0, +)
       let totalWidth = min(bounds.width - 16, max(rowSum, headerMinWidth))
-      let totalHeight = Self.headerHeight + Self.rowHeight
+      let headerH: CGFloat = showHeader ? Self.headerHeight : 0
+      let totalHeight = headerH + Self.rowHeight
       let size = NSSize(width: totalWidth, height: totalHeight)
 
       if totalWidth > rowSum, !widths.isEmpty {
@@ -520,36 +1060,38 @@ final class CandidateWindow: NSPanel {
         widths = widths.map { $0 + extra }
       }
 
-      setFrame(Self.placement(size: size, caret: caret, bounds: bounds), display: false)
-      glassHost?.frame = NSRect(origin: .zero, size: size)
-      surface.frame = NSRect(origin: .zero, size: size)
+      updateWindowFrame(
+        targetFrame: Self.placement(size: size, caret: caret, bounds: bounds),
+        bounds: bounds, animateResize: isContinuousSameStyle)
 
       CATransaction.begin()
       CATransaction.setDisableActions(true)
 
-      headerBar.frame = NSRect(
-        x: 0, y: Self.rowHeight, width: totalWidth, height: Self.headerHeight)
-      headerDivider.frame = NSRect(x: 0, y: Self.rowHeight, width: totalWidth, height: hairline)
+      if showHeader {
+        headerBar.frame = NSRect(
+          x: 0, y: Self.rowHeight, width: totalWidth, height: Self.headerHeight)
+        headerDivider.frame = NSRect(x: 0, y: Self.rowHeight, width: totalWidth, height: hairline)
 
-      var rightEdge = totalWidth - 10
-      if showPaging {
-        pageTray.frame = NSRect(
-          x: rightEdge - pageControl.frame.width, y: Self.rowHeight,
-          width: pageControl.frame.width, height: Self.headerHeight)
-        pageControl.frame = NSRect(
-          x: 0, y: 0, width: pageControl.frame.width, height: Self.headerHeight)
-        rightEdge -= pageControl.frame.width + 6
+        var rightEdge = totalWidth - 10
+        if showPaging {
+          pageTray.frame = NSRect(
+            x: rightEdge - pageControl.frame.width, y: Self.rowHeight,
+            width: pageControl.frame.width, height: Self.headerHeight)
+          pageControl.frame = NSRect(
+            x: 0, y: 0, width: pageControl.frame.width, height: Self.headerHeight)
+          rightEdge -= pageControl.frame.width + 6
+        }
+        if showMode {
+          let mw = ceil(modeFit.width)
+          let mh = ceil(modeFit.height)
+          modeLabel.frame = NSRect(
+            x: rightEdge - mw, y: floor((Self.headerHeight - mh) / 2), width: mw, height: mh)
+          rightEdge -= mw + 8
+        }
+        preeditLabel.frame = NSRect(
+          x: 8, y: floor((Self.headerHeight - preeditH) / 2),
+          width: max(20, rightEdge - 8), height: preeditH)
       }
-      if showMode {
-        let mw = ceil(modeFit.width)
-        let mh = ceil(modeFit.height)
-        modeLabel.frame = NSRect(
-          x: rightEdge - mw, y: floor((Self.headerHeight - mh) / 2), width: mw, height: mh)
-        rightEdge -= mw + 8
-      }
-      preeditLabel.frame = NSRect(
-        x: 8, y: floor((Self.headerHeight - preeditH) / 2),
-        width: max(20, rightEdge - 8), height: preeditH)
 
       var x: CGFloat = 0
       for (i, button) in candidateButtons.enumerated() {
@@ -567,21 +1109,66 @@ final class CandidateWindow: NSPanel {
       CATransaction.commit()
     }
 
+    let chosenLocalIndex = current - start
+    if candidateButtons.indices.contains(chosenLocalIndex) {
+      let chosenButton = candidateButtons[chosenLocalIndex]
+      let pillRadius: CGFloat = style == .floatingCapsule ? Self.capsulePillRadius : 0
+      let primaryChanged = lastPrimaryText != nil && lastPrimaryText != pageItems.first?.text
+      let isSamePageSelectionChange =
+        isContinuousSameStyle
+        && !primaryChanged
+        && lastPageStart == start
+        && lastSelectedIndex != nil
+        && lastSelectedIndex != current
+      let isPrimaryWordChange =
+        isContinuousSameStyle
+        && start == 0
+        && current == 0
+        && primaryChanged
+
+      if isSamePageSelectionChange, let prevSelected = lastSelectedIndex {
+        let direction: CGFloat = current > prevSelected ? 1 : -1
+        selectionHighlight.update(
+          to: chosenButton.frame, fillColor: accentFill, cornerRadius: pillRadius,
+          capsule: style == .floatingCapsule, animated: true, duration: 0.155,
+          withMagneticSheen: true, direction: direction)
+        animateSelectedWordSettle(chosenButton)
+      } else if isPrimaryWordChange {
+        selectionHighlight.update(
+          to: chosenButton.frame, fillColor: accentFill, cornerRadius: pillRadius,
+          capsule: style == .floatingCapsule, animated: true, duration: 0.12,
+          withMagneticSheen: false, direction: 1)
+        animatePrimaryWordFade(chosenButton)
+      } else {
+        selectionHighlight.update(
+          to: chosenButton.frame, fillColor: accentFill, cornerRadius: pillRadius,
+          capsule: style == .floatingCapsule, animated: false, duration: 0,
+          withMagneticSheen: false, direction: 1)
+      }
+    }
+
+    lastPresentedStyle = style
+    lastPageStart = start
+    lastSelectedIndex = current
+    lastPrimaryText = pageItems.first?.text
+
     contentView?.layoutSubtreeIfNeeded()
     contentView?.needsDisplay = true
+    invalidateShadow()
     orderFrontRegardless()
   }
 
   private func makeCandidateButton(
-    index: Int, tag: Int, text: String, chosen: Bool,
+    index: Int, tag: Int, text: String, wubiCodes: String?, chosen: Bool,
     primaryColor: NSColor, secondaryColor: NSColor, accentText: NSColor,
-    accentFill: CGColor, hoverFill: CGColor, alignment: NSTextAlignment
+    accentFill: CGColor, hoverFill: CGColor, alignment: NSTextAlignment,
+    capsule: Bool = false, isURL: Bool = false
   ) -> CandidateButton {
     let button = CandidateButton(title: "", target: self, action: #selector(pick))
     button.isBordered = false
     button.tag = tag
     button.alignment = alignment
-    button.chosenColor = accentFill
+    button.pillCornerRadius = capsule ? Self.capsulePillRadius : 0
     button.hoverColor = hoverFill
     button.normalColor = NSColor.clear.cgColor
     button.isChosen = chosen
@@ -590,23 +1177,43 @@ final class CandidateWindow: NSPanel {
     if alignment == .left {
       title.append(NSAttributedString(string: "  "))
     }
+    var indexAttrs: [NSAttributedString.Key: Any] = [
+      .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+      .foregroundColor: chosen
+        ? accentText.withAlphaComponent(capsule ? 0.88 : 0.84)
+        : (capsule ? secondaryColor : secondaryColor.withAlphaComponent(0.85)),
+    ]
+    if capsule {
+      indexAttrs[.baselineOffset] = 0.5
+    }
+    title.append(NSAttributedString(string: "\(index + 1) ", attributes: indexAttrs))
+
+    let maxLength = isURL ? 28 : (capsule ? 24 : 12)
+    let wordFont: NSFont
+    if capsule {
+      wordFont = NSFont.systemFont(ofSize: 15, weight: chosen ? .medium : .regular)
+    } else {
+      wordFont = NSFont.systemFont(ofSize: alignment == .left ? 14.5 : 15.5, weight: .medium)
+    }
     title.append(
       NSAttributedString(
-        string: "\(index + 1) ",
+        string: String(text.prefix(maxLength)),
         attributes: [
-          .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
-          .foregroundColor: chosen
-            ? accentText.withAlphaComponent(0.84) : secondaryColor.withAlphaComponent(0.85),
-        ]))
-    title.append(
-      NSAttributedString(
-        string: String(text.prefix(12)),
-        attributes: [
-          .font: NSFont.systemFont(ofSize: alignment == .left ? 14.5 : 15.5, weight: .medium),
+          .font: wordFont,
           .foregroundColor: chosen ? accentText : primaryColor,
         ]))
-    button.attributedTitle = title
     button.toolTip = text
+    if let wubiCodes, !wubiCodes.isEmpty {
+      title.append(
+        NSAttributedString(
+          string: "  " + wubiCodes,
+          attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+            .foregroundColor: chosen ? accentText.withAlphaComponent(0.88) : secondaryColor,
+          ]))
+      button.toolTip = text + "  " + wubiCodes
+    }
+    button.attributedTitle = title
     return button
   }
 }
@@ -617,20 +1224,63 @@ final class CandidateWindow: NSPanel {
   private static let engine = RimeEngineAdapter(preferences: prefs)
   private static let model = DeviceLanguageModel()
   private static weak var owner: ShuiInputController?
+  private static var prefsObserverInstalled = false
+
+  private static func installPreferencesObserverIfNeeded() {
+    guard !prefsObserverInstalled else { return }
+    prefsObserverInstalled = true
+    DistributedNotificationCenter.default().addObserver(
+      forName: MacIPC.preferencesChanged,
+      object: nil,
+      queue: .main
+    ) { _ in
+      Task { @MainActor in
+        ShuiInputController.owner?.handleExternalPreferencesChange()
+      }
+    }
+  }
+
+  private func handleExternalPreferencesChange() {
+    spelling = EnglishCorrectionSession()
+    if prediction && Self.prefs.predictionMode == .off {
+      reset()
+    } else if !choices.isEmpty {
+      draw()
+    }
+  }
   private let panel = CandidateWindow()
   private let online = CloudSuggestionSession()
   var input: IMKTextInput? { client() }
   private var spelling = EnglishCorrectionSession()
   private let document = UUID()
   private var code = "", preedit = "", context = ""
+  private var rankingTask: Task<Void, Never>?
   private var choices = [Candidate]()
   private var index = 0, generation = 0
   private var prediction = false
+  private var urlMode = false
+  private var urlContextPrefix = ""
+  private var recentCommittedTail = ""
   private var canPage = false
   private var mode: InputMode {
     get { InputMode(rawValue: UserDefaults.standard.string(forKey: "macMode") ?? "") ?? .pinyin26 }
     set { UserDefaults.standard.set(newValue.rawValue, forKey: "macMode") }
   }
+  private var lastChineseMode: InputMode {
+    get {
+      let saved = InputMode(
+        rawValue: UserDefaults.standard.string(forKey: "macLastChineseMode") ?? "")
+      return saved == .wubi86 ? .wubi86 : .pinyin26
+    }
+    set {
+      if newValue != .english {
+        UserDefaults.standard.set(newValue.rawValue, forKey: "macLastChineseMode")
+      }
+    }
+  }
+  private var pendingShiftSwitch = false
+  private static let shiftKeyCodes: Set<UInt16> = [56, 60]
+  private var isWubiLookup: Bool { code.hasPrefix("z") && mode == .wubi86 }
   private var wubiAutoCommit: Bool {
     get { UserDefaults.standard.object(forKey: "macWubiFourCodeAutoCommit") as? Bool ?? true }
     set { UserDefaults.standard.set(newValue, forKey: "macWubiFourCodeAutoCommit") }
@@ -646,7 +1296,7 @@ final class CandidateWindow: NSPanel {
   private var candidateStyle: MacCandidateStyle {
     get {
       MacCandidateStyle(rawValue: UserDefaults.standard.string(forKey: "macCandidateStyle") ?? "")
-        ?? .frostedSeamless
+        ?? .floatingCapsule
     }
     set { UserDefaults.standard.set(newValue.rawValue, forKey: "macCandidateStyle") }
   }
@@ -655,10 +1305,12 @@ final class CandidateWindow: NSPanel {
   private let here = NSRange(location: NSNotFound, length: 0)
 
   override func recognizedEvents(_ sender: Any!) -> Int {
-    Int(NSEvent.EventTypeMask.keyDown.rawValue)
+    Int(NSEvent.EventTypeMask.keyDown.rawValue | NSEvent.EventTypeMask.flagsChanged.rawValue)
   }
   override func activateServer(_ sender: Any!) {
     super.activateServer(sender)
+    Self.installPreferencesObserverIfNeeded()
+    pendingShiftSwitch = false
     // IMK can reactivate the current client after hiding palettes without
     // ending its composition. Only a different owner needs to be cancelled.
     if Self.owner === self {
@@ -668,10 +1320,15 @@ final class CandidateWindow: NSPanel {
     Self.owner?.cancel()
     Self.owner = self
     context = ""
+    recentCommittedTail = ""
     lastWasAlphanumeric = false
     spelling = EnglishCorrectionSession()
+    if Self.prefs.candidateMode == .onDevice || Self.prefs.predictionMode == .onDevice {
+      Task(priority: .utility) { await Self.model.warmUp() }
+    }
   }
   override func deactivateServer(_ sender: Any!) {
+    pendingShiftSwitch = false
     if Self.owner === self {
       commitComposition(sender)
       Self.owner = nil
@@ -679,16 +1336,59 @@ final class CandidateWindow: NSPanel {
     panel.orderOut(nil)
     super.deactivateServer(sender)
   }
-  override func hidePalettes() { panel.orderOut(nil) }
+  override func hidePalettes() {
+    pendingShiftSwitch = false
+    panel.orderOut(nil)
+  }
   override func commitComposition(_ sender: Any!) {
     if !code.isEmpty {
+      let out = fullWidth ? Typography.wide(code) : code
       lastWasAlphanumeric = Typography.endsInLatinOrDigit(code)
-      input?.insertText(fullWidth ? Typography.wide(code) : code, replacementRange: here)
+      recordCommitted(out)
+      input?.insertText(out, replacementRange: here)
     }
     reset()
   }
+  private func recordCommitted(_ text: String) {
+    guard !text.isEmpty else { return }
+    recentCommittedTail = String((recentCommittedTail + text).suffix(64))
+  }
+  private func textBeforeCursor(maxLength: Int = 64) -> String {
+    guard let client = input else { return recentCommittedTail }
+    let cursor = client.selectedRange()
+    guard cursor.location != NSNotFound else { return recentCommittedTail }
+    guard cursor.length == 0 else { return "" }
+    guard cursor.location > 0 else { return "" }
+    let count = min(maxLength, cursor.location)
+    if let before = client.attributedSubstring(
+      from: NSRange(location: cursor.location - count, length: count))?.string
+    {
+      return before
+    }
+    return recentCommittedTail
+  }
+  private func trailingChineseScalars(from text: String, limit: Int = 6) -> String {
+    let scalars = Array(text.unicodeScalars)
+    var start = scalars.count
+    while start > 0 && scalars[start - 1].properties.isIdeographic && (scalars.count - start) < limit {
+      start -= 1
+    }
+    guard start < scalars.count else { return "" }
+    return String(String.UnicodeScalarView(scalars[start...]))
+  }
+  private func chineseContextForAI(after committedWord: String? = nil) -> String {
+    let before = textBeforeCursor(maxLength: 16)
+    if let word = committedWord {
+      let source = before.hasSuffix(word) ? before : (context + word)
+      return trailingChineseScalars(from: source, limit: 6)
+    }
+    let fromClient = trailingChineseScalars(from: before, limit: 6)
+    return fromClient.isEmpty ? context : fromClient
+  }
   private func reset() {
     generation += 1
+    rankingTask?.cancel()
+    rankingTask = nil
     online.reset()
     if Self.owner === self { Self.engine.clearComposition() }
     code = ""
@@ -697,6 +1397,8 @@ final class CandidateWindow: NSPanel {
     index = 0
     canPage = false
     prediction = false
+    urlMode = false
+    urlContextPrefix = ""
     panel.orderOut(nil)
   }
   private func cancel() {
@@ -717,11 +1419,20 @@ final class CandidateWindow: NSPanel {
       self.move(self.index + delta * 5)
     }
     let displayCode = prediction ? "" : (preedit.isEmpty ? code : preedit)
-    let modeText = prediction ? "联想" : (mode == .wubi86 ? "五笔" : "全拼")
+    let modeText: String
+    if prediction {
+      modeText = ""
+    } else if urlMode {
+      modeText = "网址"
+    } else if mode == .wubi86 {
+      modeText = isWubiLookup ? "五笔反查" : "五笔"
+    } else {
+      modeText = "全拼"
+    }
     panel.show(
       choices, start: index / 5 * 5, current: index, client: client,
       preedit: displayCode, modeText: modeText, hasMorePages: canPage,
-      style: candidateStyle)
+      style: candidateStyle, showWubiCodes: isWubiLookup)
   }
   private func present(_ state: CompositionState, after word: String? = nil) {
     generation += 1
@@ -731,6 +1442,7 @@ final class CandidateWindow: NSPanel {
     choices = state.candidates
     canPage = !prediction && state.hasMoreCandidates
     draw()
+    guard !isWubiLookup && !urlMode else { return }
     let request = generation
     let valid = { @MainActor [weak self] in
       guard let self else { return false }
@@ -748,27 +1460,52 @@ final class CandidateWindow: NSPanel {
     } else if prediction
       ? Self.prefs.predictionMode == .onDevice : Self.prefs.candidateMode == .onDevice
     {
-      let previous = context
       let kind: DeviceLanguageModel.Purpose = prediction ? .prediction : .input
-      Task { [weak self] in
-        let sorted = await Self.model.rank(state.candidates, context: previous, for: kind)
-        if valid() {
+      let shouldRank =
+        prediction
+        || (state.candidates.count > 1 && state.candidates.first?.text.count == 1)
+      let previous = prediction ? context : chineseContextForAI()
+      if shouldRank && !previous.isEmpty {
+        rankingTask?.cancel()
+        rankingTask = Task { [weak self] in
+          guard !Task.isCancelled else { return }
+          let sorted = await Self.model.rank(state.candidates, context: previous, for: kind)
+          guard !Task.isCancelled, valid() else { return }
           self?.choices = sorted
           self?.draw()
         }
       }
     }
   }
-  private func finish(_ word: String) {
+  private func finish(_ word: String, suppressPrediction: Bool = false) {
     reset()
     lastWasAlphanumeric = Typography.endsInLatinOrDigit(word)
+    recordCommitted(word)
     input?.insertText(word, replacementRange: here)
-    context = String((context + word).suffix(2))
-    guard Self.prefs.predictionMode != .off else { return }
-    let next = WordPrediction.local(after: word).enumerated().map {
+    guard !suppressPrediction else {
+      context = ""
+      return
+    }
+    context = chineseContextForAI(after: word)
+    guard Self.prefs.predictionMode != .off,
+      word.unicodeScalars.allSatisfy({ $0.properties.isIdeographic })
+    else { return }
+    let longBuiltIn = context != word ? WordPrediction.local(after: context) : []
+    let builtIn = WordPrediction.local(after: word)
+    var seen = Set<String>()
+    let next = (longBuiltIn + builtIn).filter { seen.insert($0).inserted }.enumerated().map {
       Candidate(index: -200 - $0.offset, text: $0.element)
     }
     present(CompositionState(preedit: "", candidates: next), after: word)
+  }
+  private func updateURL() {
+    let state = URLInputMatcher.compositionState(
+      contextPrefix: urlContextPrefix, for: code, limit: 10)
+    preedit = code
+    input?.setMarkedText(
+      code, selectionRange: NSRange(location: code.utf16.count, length: 0),
+      replacementRange: here)
+    present(state)
   }
   private func update(_ raw: CompositionState) {
     if let text = raw.committedText, !text.isEmpty {
@@ -782,7 +1519,12 @@ final class CandidateWindow: NSPanel {
     }
     let state =
       mode == .pinyin26
-      ? raw.correctingPinyin(strength: Self.prefs.pinyinCorrectionStrength, touches: []) : raw
+      ? raw
+        .correctingPinyin(strength: Self.prefs.pinyinCorrectionStrength, touches: [])
+        .preferringSentenceFinalParticle(precedingContext: chineseContextForAI())
+        .mergingMixedEnglishForPinyin(enabled: Self.prefs.mixedEnglishInput)
+        .mergingBareAtEmailCandidates(beforeCursor: textBeforeCursor())
+      : raw
     let marked = state.preedit.isEmpty ? code : state.preedit
     preedit = marked
     input?.setMarkedText(
@@ -793,8 +1535,9 @@ final class CandidateWindow: NSPanel {
   private func choose(_ n: Int) {
     guard choices.indices.contains(n), Self.owner === self else { return }
     let item = choices[n]
-    if item.index < 0 {
-      finish(item.text)
+    // A lookup picks exactly the displayed word, even if it covers only a pinyin prefix.
+    if isWubiLookup || item.index < 0 {
+      finish(item.text, suppressPrediction: urlMode || item.isURLCandidate)
       return
     }
     let state = Self.engine.selectCandidate(at: item.index)
@@ -883,8 +1626,58 @@ final class CandidateWindow: NSPanel {
     return true
   }
 
+  private func handleFlagsChanged(_ event: NSEvent, sender: Any!) -> Bool {
+    if Self.owner !== self {
+      Self.owner?.cancel()
+      Self.owner = self
+    }
+    let flags = event.modifierFlags
+    if flags.contains(.capsLock) {
+      pendingShiftSwitch = false
+      if prediction {
+        reset()
+      } else if !code.isEmpty {
+        commitComposition(sender)
+      }
+      return false
+    }
+    guard flags.intersection([.command, .control, .option]).isEmpty else {
+      pendingShiftSwitch = false
+      return false
+    }
+    guard Self.shiftKeyCodes.contains(event.keyCode) else { return false }
+    if flags.contains(.shift) {
+      pendingShiftSwitch = true
+    } else if pendingShiftSwitch {
+      pendingShiftSwitch = false
+      toggleEnglishWithShift(sender)
+    }
+    return false
+  }
+
+  private func toggleEnglishWithShift(_ sender: Any!) {
+    if mode == .english {
+      spelling = .init()
+      mode = lastChineseMode
+    } else {
+      lastChineseMode = mode
+      if prediction {
+        reset()
+      } else if !code.isEmpty {
+        commitComposition(sender)
+      }
+      spelling = .init()
+      mode = .english
+    }
+  }
+
   override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
-    guard let event, event.type == .keyDown else { return false }
+    guard let event else { return false }
+    if event.type == .flagsChanged {
+      return handleFlagsChanged(event, sender: sender)
+    }
+    guard event.type == .keyDown else { return false }
+    pendingShiftSwitch = false
     if Self.owner !== self {
       Self.owner?.cancel()
       Self.owner = self
@@ -899,12 +1692,23 @@ final class CandidateWindow: NSPanel {
     }
     if !flags.intersection([.command, .option, .control]).isEmpty {
       lastWasAlphanumeric = false
+      recentCommittedTail = ""
       spelling = .init()
       if prediction { reset() } else if !code.isEmpty { commitComposition(sender) }
       return false
     }
-    if mode == .english {
+    if mode == .english || flags.contains(.capsLock) {
+      if prediction {
+        reset()
+      } else if !code.isEmpty {
+        commitComposition(sender)
+      }
       lastWasAlphanumeric = Typography.endsInLatinOrDigit(key)
+      if event.keyCode == 51 {
+        if !recentCommittedTail.isEmpty { recentCommittedTail.removeLast() }
+      } else if !key.isEmpty {
+        recordCommitted(fullWidth ? Typography.wide(key) : key)
+      }
       if fullWidth { return insertWideKey(key) }
       return english(event, key)
     }
@@ -925,8 +1729,11 @@ final class CandidateWindow: NSPanel {
       default: break
       }
       if let n = Int(key), (1...5).contains(n) {
-        choose(index / 5 * 5 + n - 1)
-        return true
+        let target = index / 5 * 5 + n - 1
+        if !urlMode || choices.indices.contains(target) {
+          choose(target)
+          return true
+        }
       }
       if key == " " && !prediction {
         choose(index)
@@ -952,26 +1759,85 @@ final class CandidateWindow: NSPanel {
           cancel()
           input?.setMarkedText(
             "", selectionRange: NSRange(location: 0, length: 0), replacementRange: here)
+        } else if urlMode {
+          if urlContextPrefix.isEmpty, URLInputMatcher.shouldReturnToPinyin(buffer: code) {
+            urlMode = false
+            let schema = Self.prefs.pinyinScheme.rimeSchemaID(
+              correctionStrength: Self.prefs.pinyinCorrectionStrength)
+            if Self.engine.selectSchema(schema) {
+              update(Self.engine.replaceComposition(with: code))
+            } else {
+              cancel()
+            }
+          } else {
+            updateURL()
+          }
         } else {
           update(Self.engine.processBackspace())
         }
         return true
       default: break
       }
-      if key == "-" || key == "=" {
+      if !urlMode && (key == "-" || key == "=") {
         move(index + (key == "-" ? -5 : 5))
         return true
       }
     }
+    if urlMode {
+      if let char = URLInputMatcher.normalizedContinuation(for: key) {
+        code += char
+        updateURL()
+        return true
+      }
+    } else if !code.isEmpty, mode == .pinyin26, !Self.prefs.pinyinScheme.isDoublePinyin,
+      let trigger = URLInputMatcher.normalizedTrigger(for: key),
+      let asciiPrefix = URLInputMatcher.cleanASCIIPrefix(
+        fromPinyinPreedit: preedit.isEmpty ? code : preedit)
+    {
+      Self.engine.clearComposition()
+      urlMode = true
+      urlContextPrefix = ""
+      code = asciiPrefix + trigger
+      updateURL()
+      return true
+    } else if code.isEmpty, mode == .pinyin26, !Self.prefs.pinyinScheme.isDoublePinyin, !fullWidth {
+      if let trigger = URLInputMatcher.normalizedTrigger(for: key),
+        let ctx = URLInputMatcher.committedContextForTrigger(trigger, beforeCursor: textBeforeCursor())
+      {
+        urlMode = true
+        urlContextPrefix = ctx
+        code = trigger
+        updateURL()
+        return true
+      }
+      if let char = URLInputMatcher.normalizedContinuation(for: key),
+        let byte = char.utf8.first,
+        (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte),
+        let ctx = URLInputMatcher.committedContextForLetter(beforeCursor: textBeforeCursor())
+      {
+        urlMode = true
+        urlContextPrefix = ctx
+        code = char
+        updateURL()
+        return true
+      }
+    }
     if let c = key.unicodeScalars.first, key.utf8.count == 1,
-      (97...122).contains(c.value) || (key == "'" && !code.isEmpty && mode == .pinyin26)
+      (97...122).contains(c.value)
+        || (key == "'" && !code.isEmpty && (mode == .pinyin26 || isWubiLookup))
+        || (key == ";" && mode == .pinyin26 && (Self.prefs.pinyinScheme == .mspy || Self.prefs.pinyinScheme == .sogou))
     {
       if code.isEmpty {
-        let schema = mode == .wubi86 ? "wubi86" : Self.prefs.pinyinCorrectionStrength.pinyinSchema
+        let schema: String
+        if mode == .wubi86 {
+          schema = key == "z" ? "mac_wubi_lookup" : "wubi86"
+        } else {
+          schema = Self.prefs.pinyinScheme.rimeSchemaID(correctionStrength: Self.prefs.pinyinCorrectionStrength)
+        }
         guard Self.engine.selectSchema(schema) else { return false }
       }
       code += key
-      if mode == .wubi86, code.utf8.count == 4, !wubiAutoCommit,
+      if mode == .wubi86, !isWubiLookup, code.utf8.count == 4, !wubiAutoCommit,
         let pending = Self.engine.holdWubiCode(code)
       {
         update(pending)
@@ -982,7 +1848,7 @@ final class CandidateWindow: NSPanel {
     }
     let committing = !code.isEmpty
     if committing {
-      if choices.isEmpty {
+      if urlMode || choices.isEmpty {
         commitComposition(sender)
       } else {
         choose(index)
@@ -995,8 +1861,15 @@ final class CandidateWindow: NSPanel {
         !fullWidth && smartPunctuation
         && (committing ? lastWasAlphanumeric : afterLetterOrDigit())
       lastWasAlphanumeric = false
-      input?.insertText(useEnglish ? key : mark, replacementRange: here)
+      let out = useEnglish ? key : mark
+      recordCommitted(out)
+      input?.insertText(out, replacementRange: here)
       return true
+    }
+    if event.keyCode == 51 {
+      if !recentCommittedTail.isEmpty { recentCommittedTail.removeLast() }
+    } else if !key.isEmpty {
+      recordCommitted(fullWidth ? Typography.wide(key) : key)
     }
     lastWasAlphanumeric = Typography.endsInLatinOrDigit(key)
     return fullWidth && insertWideKey(key)
@@ -1015,37 +1888,24 @@ final class CandidateWindow: NSPanel {
     add("五笔 86", #selector(shuiWubi(_:)), mode == .wubi86)
     add("英文", #selector(shuiEnglish(_:)), mode == .english)
     menu.addItem(.separator())
-    add("五笔四码自动上屏", #selector(shuiWubiAutoCommit(_:)), wubiAutoCommit)
-    menu.addItem(.separator())
-    add("半角", #selector(shuiHalfWidth(_:)), !fullWidth)
-    add("全角", #selector(shuiFullWidth(_:)), fullWidth)
-    add("字母或数字后用英文标点", #selector(shuiSmartPunctuation(_:)), smartPunctuation)
-    menu.addItem(.separator())
-    let candidates = Self.prefs.candidateMode
-    add("中文候选 · 本地", #selector(shuiLocalCandidates(_:)), candidates == .local)
-    add("中文候选 · 端侧 AI", #selector(shuiDeviceCandidates(_:)), candidates == .onDevice)
-    add("中文候选 · 联网", #selector(shuiOnlineCandidates(_:)), candidates == .online)
-    menu.addItem(.separator())
-    let predictions = Self.prefs.predictionMode
-    add("选词联想 · 本地", #selector(shuiLocalPrediction(_:)), predictions == .local)
-    add("选词联想 · 端侧 AI", #selector(shuiDevicePrediction(_:)), predictions == .onDevice)
-    add("选词联想 · 联网", #selector(shuiOnlinePrediction(_:)), predictions == .online)
-    add("关闭选词联想", #selector(shuiDisablePrediction(_:)), predictions == .off)
-    menu.addItem(.separator())
-    add("外观 · 无界浮光", #selector(shuiStyleFrosted(_:)), candidateStyle == .frostedSeamless)
-    add("外观 · 无界栅格", #selector(shuiStyleSeamless(_:)), candidateStyle == .seamlessGrid)
-    add("外观 · 无界纵列", #selector(shuiStyleVertical(_:)), candidateStyle == .verticalSeamless)
-    menu.addItem(.separator())
-    add("本地纠错", #selector(shuiCorrection(_:)), Self.prefs.englishCorrectionStrength != .off)
     add("打开睡睡剪贴板", #selector(shuiClipboard(_:)))
+    add("偏好设置…", #selector(shuiPreferences(_:)))
     return menu
   }
 
   private func switchMode(_ newMode: InputMode) {
     let controller = Self.owner ?? self
+    controller.pendingShiftSwitch = false
     controller.cancel()
     controller.spelling = .init()
+    if mode != .english {
+      lastChineseMode = mode
+    }
+    if newMode != .english {
+      lastChineseMode = newMode
+    }
     mode = newMode
+    MacIPC.postPreferencesChanged()
   }
   @objc private func shuiPinyin(_ sender: Any?) { switchMode(.pinyin26) }
   @objc private func shuiWubi(_ sender: Any?) { switchMode(.wubi86) }
@@ -1093,10 +1953,15 @@ final class CandidateWindow: NSPanel {
     candidateStyle = style
     Self.owner?.draw()
   }
+  @objc private func shuiStyleCapsule(_ sender: Any?) { setCandidateStyle(.floatingCapsule) }
   @objc private func shuiStyleFrosted(_ sender: Any?) { setCandidateStyle(.frostedSeamless) }
   @objc private func shuiStyleSeamless(_ sender: Any?) { setCandidateStyle(.seamlessGrid) }
   @objc private func shuiStyleVertical(_ sender: Any?) { setCandidateStyle(.verticalSeamless) }
 
+  @objc private func shuiMixedEnglish(_ sender: Any?) {
+    Self.prefs.mixedEnglishInput.toggle()
+    Self.owner?.cancel()
+  }
   @objc private func shuiCorrection(_ sender: Any?) {
     let strength: CorrectionStrength =
       Self.prefs.englishCorrectionStrength == .off ? .standard : .off
@@ -1104,16 +1969,39 @@ final class CandidateWindow: NSPanel {
     Self.prefs.pinyinCorrectionStrength = strength
     Self.owner?.spelling = .init()
   }
-  @objc private func shuiClipboard(_ sender: Any?) {
+  private func companionAppURL() -> URL? {
     let app = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
       "Applications/ShuiShuiClipboard.app")
-    let installed = NSWorkspace.shared.urlForApplication(
+    if FileManager.default.fileExists(atPath: app.path) { return app }
+    return NSWorkspace.shared.urlForApplication(
       withBundleIdentifier: "com.shuishui.input.clipboard")
-    guard let url = FileManager.default.fileExists(atPath: app.path) ? app : installed else {
+  }
+
+  @objc private func shuiClipboard(_ sender: Any?) {
+    guard let url = companionAppURL() else {
       NSSound.beep()
       return
     }
     NSWorkspace.shared.openApplication(at: url, configuration: .init()) { _, error in
+      if error != nil { NSSound.beep() }
+    }
+  }
+
+  @objc private func shuiPreferences(_ sender: Any?) {
+    let running = !NSRunningApplication.runningApplications(
+      withBundleIdentifier: "com.shuishui.input.clipboard"
+    ).isEmpty
+    if running {
+      MacIPC.postOpenSettings(tab: "input")
+      return
+    }
+    guard let url = companionAppURL() else {
+      NSSound.beep()
+      return
+    }
+    let config = NSWorkspace.OpenConfiguration()
+    config.arguments = ["--settings"]
+    NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
       if error != nil { NSSound.beep() }
     }
   }

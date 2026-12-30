@@ -1,6 +1,6 @@
 import Foundation
 
-enum SuggestionQuery: Equatable {
+enum SuggestionQuery: Hashable {
     case pinyin(String)
     case prediction(String)
 }
@@ -23,9 +23,24 @@ struct BaiduSuggestionClient {
         config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = 2
         config.timeoutIntervalForResource = 3
-        config.httpMaximumConnectionsPerHost = 1
+        config.httpMaximumConnectionsPerHost = 2
+        config.waitsForConnectivity = false
         return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
     }()
+
+    static func warmUp(pinyin: Bool, prediction: Bool) {
+        var hosts: [String] = []
+        if pinyin { hosts.append("https://olimenew.baidu.com/py") }
+        if prediction { hosts.append("https://suggestion.baidu.com/su") }
+        for raw in hosts {
+            guard let url = URL(string: raw) else { continue }
+            var req = URLRequest(url: url)
+            req.httpMethod = "HEAD"
+            req.timeoutInterval = 1.5
+            let task = session.dataTask(with: req) { _, _, _ in }
+            task.resume()
+        }
+    }
 
     static func request(for query: SuggestionQuery) -> URLRequest? {
         var url = URLComponents()

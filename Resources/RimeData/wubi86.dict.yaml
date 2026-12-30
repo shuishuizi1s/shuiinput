@@ -19,13 +19,15 @@
 
 ---
 name: wubi86
-version: "0.7"
+version: "0.8"
 sort: by_weight
 columns:
   - text
   - code
   - weight
   - stem
+import_tables:
+  - wubi86_ext
 encoder:
   exclude_patterns:
     - '^z.*$'

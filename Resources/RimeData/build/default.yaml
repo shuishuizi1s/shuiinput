@@ -1,5 +1,8 @@
 __build_info:
-  rime_version: 1.16.1
+  rime_version: 1.18.0
+  timestamps:
+    default: 1798434849
+    default.custom: 0
 ascii_composer:
   switch_key:
     Shift_L: noop
@@ -20,6 +23,10 @@ schema_list:
   - schema: wubi86
   - schema: shuishui_pinyin_typo
   - schema: shuishui_pinyin_smart
+  - schema: shuishui_double_flypy
+  - schema: shuishui_double_zrm
+  - schema: shuishui_double_mspy
+  - schema: shuishui_double_sogou
 switcher:
   caption: "睡睡输入法"
   hotkeys:

@@ -1,0 +1,326 @@
+# 睡睡输入法 T9 准确率基准语料
+# 格式: 分类<TAB>期望文本<TAB>带空格拼音(或纯T9数字串)<TAB>可选上文
+
+# 1. 已有回归集（来自 T9SentenceCases.swift）
+回归集-开发	你在干嘛呢	ni zai gan ma ne
+回归集-开发	你吃饭了吗	ni chi fan le ma
+回归集-开发	我已经到家了	wo yi jing dao jia le
+回归集-开发	你什么时候回来	ni shen me shi hou hui lai
+回归集-开发	今天晚上吃什么	jin tian wan shang chi shen me
+回归集-开发	我们明天一起去吧	wo men ming tian yi qi qu ba
+回归集-开发	我想喝奶茶	wo xiang he nai cha
+回归集-开发	你也太可爱了吧	ni ye tai ke ai le ba
+回归集-开发	这也太搞笑了吧	zhe ye tai gao xiao le ba
+回归集-开发	这个真的很好笑	zhe ge zhen de hen hao xiao
+回归集-开发	我今天有点累	wo jin tian you dian lei
+回归集-开发	你怎么还没睡	ni zen me hai mei shui
+回归集-开发	明天早上几点起床	ming tian zao shang ji dian qi chuang
+回归集-开发	我马上就到了	wo ma shang jiu dao le
+回归集-开发	我们一起去吃饭吧	wo men yi qi qu chi fan ba
+回归集-开发	这件衣服真好看	zhe jian yi fu zhen hao kan
+回归集-开发	今天天气真不错	jin tian tian qi zhen bu cuo
+回归集-开发	你觉得怎么样	ni jue de zen me yang
+回归集-开发	我也不知道为什么	wo ye bu zhi dao wei shen me
+回归集-开发	你现在在哪里	ni xian zai zai na li
+回归集-开发	我想去北京旅游	wo xiang qu bei jing lv you
+回归集-开发	明天可能会下雨	ming tian ke neng hui xia yu
+回归集-开发	周末有什么安排	zhou mo you shen me an pai
+回归集-开发	别忘了带雨伞	bie wang le dai yu san
+回归集-开发	我刚刚下班	wo gang gang xia ban
+回归集-开发	有空给我打电话	you kong gei wo da dian hua
+回归集-开发	今天不想上班	jin tian bu xiang shang ban
+回归集-开发	我好想你啊	wo hao xiang ni a
+回归集-开发	这也太离谱了吧	zhe ye tai li pu le ba
+回归集-开发	你可以帮我一下吗	ni ke yi bang wo yi xia ma
+回归集-开发	等一下我就回来	deng yi xia wo jiu hui lai
+回归集-开发	早点休息吧	zao dian xiu xi ba
+回归集-开发	晚上一起看电影吗	wan shang yi qi kan dian ying ma
+回归集-开发	这个多少钱	zhe ge duo shao qian
+回归集-开发	我在地铁上	wo zai di tie shang
+回归集-开发	我要去睡觉了	wo yao qu shui jiao le
+回归集-开发	你到家了没有	ni dao jia le mei you
+回归集-开发	这个也太贵了吧	zhe ge ye tai gui le ba
+回归集-开发	你怎么知道的	ni zen me zhi dao de
+回归集-开发	最近工作怎么样	zui jin gong zuo zen me yang
+回归集-开发	帮我拿一下快递	bang wo na yi xia kuai di
+回归集-开发	手机快没电了	shou ji kuai mei dian le
+回归集-开发	你把地址发给我	ni ba di zhi fa gei wo
+回归集-开发	今天的会议取消了	jin tian de hui yi qu xiao le
+回归集-开发	我先去洗个澡	wo xian qu xi ge zao
+回归集-开发	大家都很开心	da jia dou hen kai xin
+回归集-开发	等会儿再说吧	deng hui er zai shuo ba
+回归集-开发	我还在路上	wo hai zai lu shang
+回归集-开发	我明天要去上海	wo ming tian yao qu shang hai
+回归集-开发	这是什么情况	zhe shi shen me qing kuang
+
+回归集-验证	你今天过得怎么样	ni jin tian guo de zen me yang
+回归集-验证	我们下次再聊吧	wo men xia ci zai liao ba
+回归集-验证	刚才没看到消息	gang cai mei kan dao xiao xi
+回归集-验证	我在楼下等你	wo zai lou xia deng ni
+回归集-验证	周六要不要出来玩	zhou liu yao bu yao chu lai wan
+回归集-验证	东西已经收到了	dong xi yi jing shou dao le
+回归集-验证	我给你买了早餐	wo gei ni mai le zao can
+回归集-验证	下班以后一起走吧	xia ban yi hou yi qi zou ba
+回归集-验证	明天再联系你	ming tian zai lian xi ni
+回归集-验证	今天怎么这么冷	jin tian zen me zhe me leng
+回归集-验证	你有没有时间	ni you mei you shi jian
+回归集-验证	我还没吃早饭	wo hai mei chi zao fan
+回归集-验证	我给你发个定位	wo gei ni fa ge ding wei
+回归集-验证	你快点过来吧	ni kuai dian guo lai ba
+回归集-验证	这个电影太无聊了	zhe ge dian ying tai wu liao le
+回归集-验证	你要不要喝咖啡	ni yao bu yao he ka fei
+回归集-验证	我现在有点忙	wo xian zai you dian mang
+回归集-验证	你记得带钥匙	ni ji de dai yao shi
+回归集-验证	这个地方太远了	zhe ge di fang tai yuan le
+回归集-验证	好久不见了	hao jiu bu jian le
+回归集-验证	你先回家吧	ni xian hui jia ba
+回归集-验证	我越来越喜欢这里了	wo yue lai yue xi huan zhe li le
+回归集-验证	快递到了吗	kuai di dao le ma
+回归集-验证	再给我五分钟	zai gei wo wu fen zhong
+回归集-验证	我们去哪里吃饭	wo men qu na li chi fan
+
+# 2. 日常微信聊天 / 高频口语（未在回归集出现的新句子）
+日常口语	不好意思刚看到	bu hao yi si gang kan dao
+日常口语	我先开个会	wo xian kai ge hui
+日常口语	等会儿回你消息	deng hui er hui ni xiao xi
+日常口语	你微信发我一下	ni wei xin fa wo yi xia
+日常口语	我转你支付宝	wo zhuan ni zhi fu bao
+日常口语	帮我点个外卖吧	bang wo dian ge wai mai ba
+日常口语	你想吃火锅还是烧烤	ni xiang chi huo guo hai shi shao kao
+日常口语	我都可以看你	wo dou ke yi kan ni
+日常口语	随便吃点就行	sui bian chi dian jiu xing
+日常口语	别客气应该的	bie ke qi ying gai de
+日常口语	辛苦啦早点休息	xin ku la zao dian xiu xi
+日常口语	路上注意安全	lu shang zhu yi an quan
+日常口语	到家给我发个微信	dao jia gei wo fa ge wei xin
+日常口语	今天堵车太严重了	jin tian du che tai yan zhong le
+日常口语	我在外面办事呢	wo zai wai mian ban shi ne
+日常口语	明天上午九点开会	ming tian shang wu jiu dian kai hui
+日常口语	我发你邮箱了	wo fa ni you xiang le
+日常口语	你帮我确认一下	ni bang wo que ren yi xia
+日常口语	这个问题我来看看	zhe ge wen ti wo lai kan kan
+日常口语	已经处理好了	yi jing chu li hao le
+日常口语	麻烦你再发一遍	ma fan ni zai fa yi bian
+日常口语	我刚才不小心点错了	wo gang cai bu xiao xin dian cuo le
+日常口语	这个链接打不开	zhe ge lian jie da bu kai
+日常口语	你重启一下试试	ni chong qi yi xia shi shi
+日常口语	网络好像有点卡	wang luo hao xiang you dian ka
+日常口语	听不太清楚你说话	ting bu tai qing chu ni shuo hua
+日常口语	我这边信号不好	wo zhe bian xin hao bu hao
+日常口语	先挂了待会打给你	xian gua le dai hui da gei ni
+日常口语	你今天怎么这么早	ni jin tian zen me zhe me zao
+日常口语	昨晚没睡好有点困	zuo wan mei shui hao you dian kun
+日常口语	中午一起去吃面吧	zhong wu yi qi qu chi mian ba
+日常口语	我减肥不吃晚饭了	wo jian fei bu chi wan fan le
+日常口语	周末去爬山怎么样	zhou mo qu pa shan zen me yang
+日常口语	我抢到演唱会门票了	wo qiang dao yan chang hui men piao le
+日常口语	这家店排队人太多了	zhe jia dian pai dui ren tai duo le
+日常口语	味道还挺不错的	wei dao hai ting bu cuo de
+日常口语	下次带朋友一起来	xia ci dai peng you yi qi lai
+日常口语	你买的什么牌子的	ni mai de shen me pai zi de
+日常口语	给我推荐一个呗	gei wo tui jian yi ge bei
+日常口语	我最近在看一本书	wo zui jin zai kan yi ben shu
+日常口语	这部剧大结局了吗	zhe bu ju da jie ju le ma
+日常口语	千万别剧透啊	qian wan bie ju tou a
+日常口语	哈哈哈笑死我了	ha ha ha xiao si wo le
+日常口语	确实挺有意思的	que shi ting you yi si de
+日常口语	我觉得不太划算	wo jue de bu tai hua suan
+日常口语	能便宜一点吗	neng pian yi yi dian ma
+日常口语	那就这么说定了	na jiu zhe me shuo ding le
+日常口语	有事随时找我	you shi sui shi zhao wo
+日常口语	谢谢你帮大忙了	xie xie ni bang da mang le
+日常口语	祝你生日快乐啊	zhu ni sheng ri kuai le a
+
+# 3. 高歧义 / T9 同键高频碰撞句
+高歧义碰撞	换个新键盘	huan ge xin jian pan
+高歧义碰撞	买个新手机	mai ge xin shou ji
+高歧义碰撞	发个微信给你	fa ge wei xin gei ni
+高歧义碰撞	这个输入法好用	zhe ge shu ru fa hao yong
+高歧义碰撞	九宫格打字快	jiu gong ge da zi kuai
+高歧义碰撞	你方便接电话吗	ni fang bian jie dian hua ma
+高歧义碰撞	房间订好了吗	fang jian ding hao le ma
+高歧义碰撞	我已经习惯了	wo yi jing xi guan le
+高歧义碰撞	我很喜欢这个	wo hen xi huan zhe ge
+高歧义碰撞	今天迟到了十分钟	jin tian chi dao le shi fen zhong
+高歧义碰撞	我不知道他在哪	wo bu zhi dao ta zai na
+高歧义碰撞	老师指导一下	lao shi zhi dao yi xia
+高歧义碰撞	记得给我充电宝	ji de gei wo chong dian bao
+高歧义碰撞	手机没信号了	shou ji mei xin hao le
+高歧义碰撞	帮我收集一下资料	bang wo shou ji yi xia zi liao
+高歧义碰撞	明天放假太好了	ming tian fang jia tai hao le
+高歧义碰撞	最近房价涨了吗	zui jin fang jia zhang le ma
+高歧义碰撞	你什么时候出发	ni shen me shi hou chu fa
+高歧义碰撞	厨房里有什么吃的	chu fang li you shen me chi de
+高歧义碰撞	我觉得这个方案行	wo jue de zhe ge fang an xing
+高歧义碰撞	我先去停车场	wo xian qu ting che chang
+高歧义碰撞	帮我查一下航班	bang wo cha yi xia hang ban
+高歧义碰撞	高铁票买好了	gao tie piao mai hao le
+高歧义碰撞	我要去医院体检	wo yao qu yi yuan ti jian
+高歧义碰撞	感冒了多喝热水	gan mao le duo he re shui
+高歧义碰撞	记得按时吃药啊	ji de an shi chi yao a
+高歧义碰撞	今天加班到九点	jin tian jia ban dao jiu dian
+高歧义碰撞	老板又改需求了	lao ban you gai xu qiu le
+高歧义碰撞	代码还没提交呢	dai ma hai mei ti jiao ne
+高歧义碰撞	上线之前再测一遍	shang xian zhi qian zai ce yi bian
+
+# 4. 长句连续输入（9-14字）
+长句输入	如果明天不下雨我们就去公园	ru guo ming tian bu xia yu wo men jiu qu gong yuan
+长句输入	不好意思刚才在开车没法回微信	bu hao yi si gang cai zai kai che mei fa hui wei xin
+长句输入	你把文件发到我微信上我一会看	ni ba wen jian fa dao wo wei xin shang wo yi hui kan
+长句输入	今天工作太多了可能要晚点回家	jin tian gong zuo tai duo le ke neng yao wan dian hui jia
+长句输入	你先点菜吧我还有十分钟就到了	ni xian dian cai ba wo hai you shi fen zhong jiu dao le
+长句输入	这个周末我打算在家好好休息一下	zhe ge zhou mo wo da suan zai jia hao hao xiu xi yi xia
+长句输入	帮我问一下他们明天几点钟集合	bang wo wen yi xia ta men ming tian ji dian zhong ji he
+长句输入	我刚买的新手机用起来还挺流畅的	wo gang mai de xin shou ji yong qi lai hai ting liu chang de
+长句输入	要是有什么需要帮忙的尽管告诉我	yao shi you shen me xu yao bang mang de jin guan gao su wo
+长句输入	咱们好久没聚了这周六一起吃顿饭	zan men hao jiu mei ju le zhe zhou liu yi qi chi dun fan
+长句输入	刚才那家餐厅的菜虽然贵但挺好吃	gang cai na jia can ting de cai sui ran gui dan ting hao chi
+长句输入	你记得把身份证和充电器都带上啊	ni ji de ba shen fen zheng he chong dian qi dou dai shang a
+长句输入	我今天下午三点有个面试别打电话	wo jin tian xia wu san dian you ge mian shi bie da dian hua
+长句输入	这次版本更新之后打字顺手多了	zhe ci ban ben geng xin zhi hou da zi shun shou duo le
+长句输入	等我把这件事忙完就立刻联系你	deng wo ba zhe jian shi mang wan jiu li ke lian xi ni
+
+# 5. 简拼 / 混合缩写输入
+简拼缩写	明天	64648
+简拼缩写	今天	5468
+简拼缩写	什么	74366
+简拼缩写	我们	966
+简拼缩写	电话	34264
+简拼缩写	我今天	965468
+简拼缩写	你在干嘛	649244266
+简拼缩写	没问题	6349368
+简拼缩写	不好意思	28426947
+简拼缩写	干什么	42674366
+简拼缩写	为什么	93474366
+简拼缩写	怎么了	936635
+简拼缩写	可以吗	53946
+简拼缩写	不知道	289443
+简拼缩写	没关系	63448269
+
+# 6. 2~3 键纯声母高频简拼
+短简拼	可以	59
+短简拼	微信	99
+短简拼	一起	97
+短简拼	为什么	976
+短简拼	不客气	257
+短简拼	没关系	649
+短简拼	对不起	327
+短简拼	没问题	698
+短简拼	不知道	293
+短简拼	怎么办	962
+短简拼	有没有	969
+短简拼	要不要	929
+短简拼	在哪里	965
+短简拼	太好了	845
+短简拼	等一下	399
+
+# 7. 日常口语扩充（50 句）
+日常口语-扩充	你帮我看一下这个文件	ni bang wo kan yi xia zhe ge wen jian
+日常口语-扩充	我刚刚把钱转给你了	wo gang gang ba qian zhuan gei ni le
+日常口语-扩充	今天外面风好大啊	jin tian wai mian feng hao da a
+日常口语-扩充	你什么时候有空出来吃饭	ni shen me shi hou you kong chu lai chi fan
+日常口语-扩充	我手机马上就要没电了	wo shou ji ma shang jiu yao mei dian le
+日常口语-扩充	这件事先不用着急	zhe jian shi xian bu yong zhao ji
+日常口语-扩充	你到机场了告诉我一声	ni dao ji chang le gao su wo yi sheng
+日常口语-扩充	我今天加班回不去了	wo jin tian jia ban hui bu qu le
+日常口语-扩充	你把链接重新发我一下	ni ba lian jie chong xin fa wo yi xia
+日常口语-扩充	这家店的奶茶特别好喝	zhe jia dian de nai cha te bie hao he
+日常口语-扩充	我明天请假不去公司了	wo ming tian qing jia bu qu gong si le
+日常口语-扩充	你帮我点一杯冰美式吧	ni bang wo dian yi bei bing mei shi ba
+日常口语-扩充	刚刚开会没接到你电话	gang gang kai hui mei jie dao ni dian hua
+日常口语-扩充	晚上要不要一起去跑步	wan shang yao bu yao yi qi qu pao bu
+日常口语-扩充	我先把资料整理好发你	wo xian ba zi liao zheng li hao fa ni
+日常口语-扩充	这个价格比我想象的便宜	zhe ge jia ge bi wo xiang xiang de pian yi
+日常口语-扩充	你记得晚上把门窗关好	ni ji de wan shang ba men chuang guan hao
+日常口语-扩充	我已经在地铁站门口了	wo yi jing zai di tie zhan men kou le
+日常口语-扩充	今天状态不太好想早点睡	jin tian zhuang tai bu tai hao xiang zao dian shui
+日常口语-扩充	你帮我看看这样写行不行	ni bang wo kan kan zhe yang xie xing bu xing
+日常口语-扩充	我们一会儿直接去餐厅汇合	wo men yi hui er zhi jie qu can ting hui he
+日常口语-扩充	我刚洗完澡出来看手机	wo gang xi wan zao chu lai kan shou ji
+日常口语-扩充	这个周末天气应该挺暖和	zhe ge zhou mo tian qi ying gai ting nuan huo
+日常口语-扩充	你买到回家的火车票了吗	ni mai dao hui jia de huo che piao le ma
+日常口语-扩充	我等下顺路去超市买点水果	wo deng xia shun lu qu chao shi mai dian shui guo
+日常口语-扩充	你把定位发到群里吧	ni ba ding wei fa dao qun li ba
+日常口语-扩充	今天路上堵车晚了二十分钟	jin tian lu shang du che wan le er shi fen zhong
+日常口语-扩充	我这边网络有点卡顿	wo zhe bian wang luo you dian ka dun
+日常口语-扩充	你帮我带两瓶矿泉水回来	ni bang wo dai liang ping kuang quan shui hui lai
+日常口语-扩充	这个项目下周一正式上线	zhe ge xiang mu xia zhou yi zheng shi shang xian
+日常口语-扩充	我觉得这次设计挺好看的	wo jue de zhe ci she ji ting hao kan de
+日常口语-扩充	你今天怎么这么晚还没吃饭	ni jin tian zen me zhe me wan hai mei chi fan
+日常口语-扩充	我把密码发到你私信里了	wo ba mi ma fa dao ni si xin li le
+日常口语-扩充	明天上午十点准时开会	ming tian shang wu shi dian zhun shi kai hui
+日常口语-扩充	你先回去休息不用等我了	ni xian hui qu xiu xi bu yong deng wo le
+日常口语-扩充	我刚下单了外卖大概半小时到	wo gang xia dan le wai mai da gai ban xiao shi dao
+日常口语-扩充	这次旅行玩得特别开心	zhe ci lv xing wan de te bie kai xin
+日常口语-扩充	你帮我确认一下收货地址	ni bang wo que ren yi xia shou huo di zhi
+日常口语-扩充	我电脑突然死机重启了	wo dian nao tu ran si ji chong qi le
+日常口语-扩充	今天气温骤降记得多穿点	jin tian qi wen zhou jiang ji de duo chuan dian
+日常口语-扩充	我们下个月计划去趟成都	wo men xia ge yue ji hua qu tang cheng du
+日常口语-扩充	你把刚才拍的照片发给我	ni ba gang cai pai de zhao pian fa gei wo
+日常口语-扩充	我最近每天都在坚持锻炼	wo zui jin mei tian dou zai jian chi duan lian
+日常口语-扩充	这件事我明天再跟进一下	zhe jian shi wo ming tian zai gen jin yi xia
+日常口语-扩充	你觉得买黑色还是白色好	ni jue de mai hei se hai shi bai se hao
+日常口语-扩充	我今天早上差点睡过头了	wo jin tian zao shang cha dian shui guo tou le
+日常口语-扩充	你帮我把空调温度调高一点	ni bang wo ba kong tiao wen du tiao gao yi dian
+日常口语-扩充	我们先把核心功能做出来	wo men xian ba he xin gong neng zuo chu lai
+日常口语-扩充	我待会儿给你回个电话	wo dai hui er gei ni hui ge dian hua
+日常口语-扩充	谢谢你一直这么照顾我	xie xie ni yi zhi zhe me zhao gu wo
+
+# 8. 词级搭配与语义消歧（30 句）
+词级搭配	发个朋友圈记录一下	fa ge peng you quan ji lu yi xia
+词级搭配	买张演唱会门票真难	mai zhang yan chang hui men piao zhen nan
+词级搭配	我刚预约了体检中心	wo gang yu yue le ti jian zhong xin
+词级搭配	这个软件界面很简洁	zhe ge ruan jian jie mian hen jian jie
+词级搭配	明天去银行办理业务	ming tian qu yin hang ban li ye wu
+词级搭配	今天股市行情怎么样	jin tian gu shi hang qing zen me yang
+词级搭配	我喜欢听轻音乐睡觉	wo xi huan ting qing yin yue shui jiao
+词级搭配	这个耳机降噪效果不错	zhe ge er ji jiang zao xiao guo bu cuo
+词级搭配	周末去公园散步晒太阳	zhou mo qu gong yuan san bu shai tai yang
+词级搭配	帮我预约明天下午的牙医	bang wo yu yue ming tian xia wu de ya yi
+词级搭配	孩子期末考试成绩出来了	hai zi qi mo kao shi cheng ji chu lai le
+词级搭配	我给手机贴了防窥膜	wo gei shou ji tie le fang kui mo
+词级搭配	这家餐厅招牌菜是烤鸭	zhe jia can ting zhao pai cai shi kao ya
+词级搭配	公司年会抽奖中了手机	gong si nian hui chou jiang zhong le shou ji
+词级搭配	我把简历发到人事邮箱了	wo ba jian li fa dao ren shi you xiang le
+词级搭配	这个快递显示已经签收了	zhe ge kuai di xian shi yi jing qian shou le
+词级搭配	晚上一起去健身房撸铁	wan shang yi qi qu jian shen fang lu tie
+词级搭配	我的信用卡账单该还了	wo de xin yong ka zhang dan gai huan le
+词级搭配	今天气象台发布了暴雨预警	jin tian qi xiang tai fa bu le bao yu yu jing
+词级搭配	这个视频剪辑节奏很好	zhe ge shi pin jian ji jie zou hen hao
+词级搭配	我刚续费了年度会员	wo gang xu fei le nian du hui yuan
+词级搭配	明天要去车管所办手续	ming tian yao qu che guan suo ban shou xu
+词级搭配	这台笔记本续航能力很强	zhe tai bi ji ben xu hang neng li hen qiang
+词级搭配	你把会议纪要整理发群里	ni ba hui yi ji yao zheng li fa qun li
+词级搭配	我每天早上喝一杯黑咖啡	wo mei tian zao shang he yi bei hei ka fei
+词级搭配	这个剧本反转出乎意料	zhe ge ju ben fan zhuan chu hu yi liao
+词级搭配	冬天泡个温泉太舒服了	dong tian pao ge wen quan tai shu fu le
+词级搭配	我的护照快要到期需要换发	wo de hu zhao kuai yao dao qi xu yao huan fa
+词级搭配	今天下午去图书馆还书	jin tian xia wu qu tu shu guan huan shu
+词级搭配	这个算法优化后速度快多了	zhe ge suan fa you hua hou su du kuai duo le
+
+# 9. 上下文续写（25 句，第 4 列为前文）
+上下文续写	真不错	zhen bu cuo	今天天气
+上下文续写	到了吗	dao le ma	你的快递
+上下文续写	太贵了	tai gui le	这个东西
+上下文续写	吃什么	chi shen me	今天晚上
+上下文续写	多少钱	duo shao qian	这件衣服
+上下文续写	没电了	mei dian le	我手机快
+上下文续写	取消了	qu xiao le	今天的会议
+上下文续写	很好喝	hen hao he	这家奶茶
+上下文续写	怎么样	zen me yang	最近工作
+上下文续写	很流畅	hen liu chang	新手机用起来
+上下文续写	发给我	fa gei wo	把地址
+上下文续写	再联系	zai lian xi	明天有空
+上下文续写	带雨伞	dai yu san	明天会下雨记得
+上下文续写	去睡觉	qu shui jiao	太晚了我先
+上下文续写	吃早饭	chi zao fan	早上起来还没
+上下文续写	看电影	kan dian ying	周末一起去
+上下文续写	打电话	da dian hua	有急事给我
+上下文续写	加个班	jia ge ban	今天晚上可能要
+上下文续写	涨了吗	zhang le ma	最近房价
+上下文续写	太好吃	tai hao chi	这家店烤鸭
+上下文续写	发微信	fa wei xin	到家给我
+上下文续写	别忘了	bie wang le	明天开会
+上下文续写	很开心	hen kai xin	大家玩得都
+上下文续写	收到了	shou dao le	你的消息我
+上下文续写	没关系	mei guan xi	不好意思迟到了

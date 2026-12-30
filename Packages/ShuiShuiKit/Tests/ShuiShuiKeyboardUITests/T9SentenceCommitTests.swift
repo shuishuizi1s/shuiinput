@@ -31,6 +31,41 @@ final class T9SentenceCommitTests: XCTestCase {
             XCTAssertEqual(proxy.text, sentence)
             XCTAssertFalse(root.composition.isComposing)
         }
+
+        // Full syllable + trailing initial abbreviations hidden by Rime's kNormal splits.
+        for (digits, expected, preedit) in [
+            ("64648", "明天", "ming t"),
+            ("5468", "今天", "jin t"),
+            ("74366", "什么", "shen m"),
+            ("966", "我们", "wo m"),
+            ("34264", "电话", "dian h"),
+        ] {
+            proxy.text = ""
+            for digit in digits {
+                root.layoutDidTapCharacter(String(digit), isFlick: false)
+            }
+            XCTAssertEqual(root.composition.candidates.first?.text, expected, digits)
+            XCTAssertEqual(root.composition.preedit, preedit, digits)
+            root.layoutDidTapSpace()
+            XCTAssertEqual(proxy.text, expected, digits)
+            XCTAssertFalse(root.composition.isComposing)
+        }
+        // Lightweight T9 typo tolerance: adjacent mistap, extra digit, and missing digit.
+        for (digits, expected, preedit) in [
+            ("65426", "你好", "ni hao"),
+            ("644426", "你好", "ni hao"),
+            ("546846", "今天", "jin tian"),
+        ] {
+            proxy.text = ""
+            for digit in digits {
+                root.layoutDidTapCharacter(String(digit), isFlick: false)
+            }
+            XCTAssertEqual(root.composition.candidates.first?.text, expected, digits)
+            XCTAssertEqual(root.composition.preedit, preedit, digits)
+            root.layoutDidTapSpace()
+            XCTAssertEqual(proxy.text, expected, digits)
+            XCTAssertFalse(root.composition.isComposing)
+        }
     }
 
     @MainActor

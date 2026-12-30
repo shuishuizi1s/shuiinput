@@ -31,13 +31,18 @@ final class RimeEngineTests: XCTestCase {
 
     private func repoRimeDataURL() -> URL {
         let thisFile = URL(fileURLWithPath: #filePath)
+        #if os(macOS)
+        let folder = "Resources/RimeData"
+        #else
+        let folder = "Resources/RimeDataIOS"
+        #endif
         return thisFile
             .deletingLastPathComponent() // ShuiShuiRimeEngineTests
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // ShuiShuiKit
             .deletingLastPathComponent() // Packages
             .deletingLastPathComponent() // repo root
-            .appendingPathComponent("Resources/RimeData", isDirectory: true)
+            .appendingPathComponent(folder, isDirectory: true)
     }
 
     /// Simulates a cold keyboard extension start with ONLY the precompiled Resources/RimeData/build
@@ -128,6 +133,21 @@ final class RimeEngineTests: XCTestCase {
         // 2. T9 pure digits: "64426" (nihao)
         XCTAssertTrue(kbBridge.selectSchema("shuishui_t9"), "Failed to select shuishui_t9")
         try checkT9Sentences(kbBridge)
+
+        // 2a. T9 compound word regression: "9465426726" should surface "新键盘" in top candidates.
+        kbBridge.clearComposition()
+        let xjpRaw = try XCTUnwrap(kbBridge.replaceInput("9465426726", candidateLimit: 20))
+        let xjpSession = T9PinyinSession()
+        "9465426726".forEach { xjpSession.appendDigit($0) }
+        let xjpRanked = xjpSession.rankedCandidates(
+            xjpRaw.candidates.map { Candidate(index: $0.index, text: $0.text, comment: $0.comment) }
+        )
+        XCTAssertTrue(
+            xjpRanked.prefix(4).contains(where: { $0.text == "新键盘" && $0.comment == "xin jian pan" }),
+            "9465426726 should include 新键盘 in top 4, got: \(xjpRanked.prefix(6).map(\.text))"
+        )
+
+        kbBridge.clearComposition()
         var t9Snap = SSRimeSnapshotObjC(preedit: "", committedText: nil, candidates: [], hasMore: false)
         for ch in "64426".unicodeScalars {
             t9Snap = kbBridge.processKeyCode(Int32(ch.value), mask: 0, candidateLimit: 20)
@@ -152,7 +172,7 @@ final class RimeEngineTests: XCTestCase {
             ("824426942653", "太搞笑了", "tai gao xiao le"),
             ("8244269426", "太搞笑", "tai gao xiao"),
             ("824426", "太高", "tai gao"),
-            ("4269426", "号召", "hao zhao")
+            ("4269426", "好笑", "hao xiao")
         ] {
             kbBridge.clearComposition()
             for ch in input.utf8 {

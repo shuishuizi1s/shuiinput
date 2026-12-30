@@ -24,11 +24,29 @@ public struct T9SyllableCandidate: Equatable, Hashable, Sendable {
     }
 }
 
+/// A tappable syllable segment rendered in the top preedit bar in T9 mode.
+public struct T9PreeditSegment: Equatable, Hashable, Sendable {
+    public let text: String
+    public let digits: String
+    public let isLocked: Bool
+    public let isEditing: Bool
+
+    public init(text: String, digits: String, isLocked: Bool, isEditing: Bool = false) {
+        self.text = text
+        self.digits = digits
+        self.isLocked = isLocked
+        self.isEditing = isEditing
+    }
+}
+
 /// Pure-Swift T9 pinyin segmentation, syllable locking, auto-advancing, and smooth backspace engine.
 public final class T9PinyinSession {
     public private(set) var lockedSegments: [T9LockedSegment] = []
     public private(set) var unlockedInput: String = ""
+    public private(set) var unlockedTouches: [LetterTouch?] = []
+    public private(set) var editingSegmentIndex: Int?
     private var lockedTrailingSeparators: [Bool] = []
+    private var cachedPreeditSegments: [T9PreeditSegment] = []
 
     public init() {}
 
@@ -36,20 +54,50 @@ public final class T9PinyinSession {
         lockedSegments.isEmpty && unlockedInput.isEmpty
     }
 
+    /// All typed T9 digits (`2-9`) across both locked segments and unlocked input.
+    public var fullDigitString: String {
+        let locked = lockedSegments.map(\.digits).joined()
+        let unlocked = unlockedInput.filter { ("2"..."9").contains($0) }
+        return locked + unlocked
+    }
+
     public func reset() {
         lockedSegments.removeAll()
         lockedTrailingSeparators.removeAll()
         unlockedInput = ""
+        unlockedTouches.removeAll()
+        editingSegmentIndex = nil
+        cachedPreeditSegments.removeAll()
     }
 
-    public func appendDigit(_ digit: Character) {
+    public func appendDigit(_ digit: Character, touch: LetterTouch? = nil) {
         guard ("2"..."9").contains(digit) else { return }
+        editingSegmentIndex = nil
         unlockedInput.append(digit)
+        unlockedTouches.append(touch)
     }
 
     public func appendSegmentSeparator() {
         guard !unlockedInput.isEmpty, unlockedInput.last != "'" else { return }
+        editingSegmentIndex = nil
         unlockedInput.append("'")
+        unlockedTouches.append(nil)
+    }
+
+    public func beginEditingSegment(at index: Int) {
+        guard cachedPreeditSegments.indices.contains(index) else {
+            editingSegmentIndex = nil
+            return
+        }
+        if editingSegmentIndex == index {
+            editingSegmentIndex = nil
+        } else {
+            editingSegmentIndex = index
+        }
+    }
+
+    public func clearEditingSegment() {
+        editingSegmentIndex = nil
     }
 
     /// Returns the exact ASCII query string to feed into Rime's `shuishui_t9` schema
@@ -63,12 +111,67 @@ public final class T9PinyinSession {
         return parts.joined(separator: "'")
     }
 
+    /// Returns structured tappable syllable segments for the top bar (and caches them for mid-sentence editing).
+    public func preeditSegments(candidateReading: String? = nil) -> [T9PreeditSegment] {
+        var result: [T9PreeditSegment] = []
+        for (idx, seg) in lockedSegments.enumerated() {
+            result.append(T9PreeditSegment(
+                text: seg.pinyin,
+                digits: seg.digits,
+                isLocked: true,
+                isEditing: editingSegmentIndex == idx
+            ))
+        }
+        let chunks = unlockedInput.split(separator: "'")
+        if !chunks.isEmpty {
+            let reading = candidateReading.flatMap {
+                matchingReading($0, for: chunks, allowTrailingPrefix: true)
+            }
+            let displays = reading ?? chunks.map {
+                Self.bestPinyinSegmentation(for: String($0)).joined(separator: " ")
+            }
+            for (chunkIdx, display) in displays.enumerated() {
+                let words = display.split(separator: " ")
+                var remainingDigits = chunks[chunkIdx][...]
+                for word in words {
+                    let syl = String(word)
+                    let d = Self.digits(for: syl)
+                    let consumed: String
+                    if !d.isEmpty && remainingDigits.hasPrefix(d) {
+                        consumed = d
+                        remainingDigits = remainingDigits.dropFirst(d.count)
+                    } else if !remainingDigits.isEmpty {
+                        let take = min(max(1, syl.count), remainingDigits.count)
+                        consumed = String(remainingDigits.prefix(take))
+                        remainingDigits = remainingDigits.dropFirst(take)
+                    } else {
+                        consumed = d
+                    }
+                    let idx = result.count
+                    result.append(T9PreeditSegment(
+                        text: syl,
+                        digits: consumed,
+                        isLocked: false,
+                        isEditing: editingSegmentIndex == idx
+                    ))
+                }
+            }
+        }
+        if let editIdx = editingSegmentIndex, !result.indices.contains(editIdx) {
+            editingSegmentIndex = nil
+        }
+        cachedPreeditSegments = result
+        return result
+    }
+
     /// Returns human-readable segmented pinyin for the top bar (never raw digits).
     public func displayPreedit(candidateReading: String? = nil) -> String {
         var tokens: [String] = lockedSegments.map(\.pinyin)
         let chunks = unlockedInput.split(separator: "'")
         if !chunks.isEmpty {
-            let reading = candidateReading.flatMap { matchingReading($0, for: chunks) }
+            let reading = candidateReading.flatMap {
+                matchingReading($0, for: chunks, allowTrailingPrefix: true)
+            }
             let displays = reading ?? chunks.map {
                 Self.bestPinyinSegmentation(for: String($0)).joined(separator: " ")
             }
@@ -79,36 +182,140 @@ public final class T9PinyinSession {
 
     // Rime may offer a completion or a shorter prefix. Only use a reading that
     // covers the exact keys and respects both locked syllables and manual splits.
-    func matchingReading(_ hint: String, for chunks: [Substring]) -> [String]? {
-        var syllables = hint.split(separator: " ").makeIterator()
-        for segment in lockedSegments {
-            guard let syllable = syllables.next(), syllable == segment.pinyin else { return nil }
+    func matchingReading(_ hint: String, for chunks: [Substring], allowTrailingPrefix: Bool = false) -> [String]? {
+        let allSyllables = hint.split(separator: " ")
+        guard allSyllables.count >= lockedSegments.count else { return nil }
+        for (idx, segment) in lockedSegments.enumerated() {
+            guard allSyllables[idx] == segment.pinyin[...] else { return nil }
         }
+        var cursor = lockedSegments.count
         var displays: [String] = []
-        for var chunk in chunks {
+        for (chunkIndex, originalChunk) in chunks.enumerated() {
+            let isLastChunk = chunkIndex == chunks.count - 1
+            var chunk = originalChunk
             var words: [Substring] = []
             while !chunk.isEmpty {
-                guard let syllable = syllables.next(),
-                      syllable.allSatisfy({ Self.letterToDigit[$0] != nil }) else { return nil }
+                guard cursor < allSyllables.count else { return nil }
+                let syllable = allSyllables[cursor]
+                cursor += 1
+                guard syllable.allSatisfy({ Self.letterToDigit[$0] != nil }) else { return nil }
                 let digits = Self.digits(for: String(syllable))
-                guard chunk.hasPrefix(digits) else { return nil }
-                chunk = chunk.dropFirst(digits.count)
-                words.append(syllable)
+                if chunk.hasPrefix(digits) {
+                    chunk = chunk.dropFirst(digits.count)
+                    words.append(syllable)
+                } else if allowTrailingPrefix, isLastChunk, digits.hasPrefix(chunk) {
+                    words.append(syllable.prefix(chunk.count))
+                    chunk = chunk[chunk.endIndex...]
+                } else if allowTrailingPrefix, let firstDigit = digits.first, chunk.first == firstDigit {
+                    words.append(syllable.prefix(1))
+                    chunk = chunk.dropFirst()
+                } else {
+                    return nil
+                }
             }
             displays.append(words.joined(separator: " "))
         }
-        return syllables.next() == nil ? displays : nil
+        return cursor == allSyllables.count ? displays : nil
+    }
+
+    /// Returns secondary Rime queries to uncover `full_syllable + 1-digit initial`
+    /// abbreviations (e.g. `64648` -> `6464'8` for 明天, `74366` -> `7436'm`/`7436'n` for 什么)
+    /// that Rime's `kNormal`-preferring syllabifier otherwise hides behind accidental full splits
+    /// (`64 648` = 你牛) or 1-letter vowel syllables (`a`/`e`/`o` on keys `2`/`3`/`6`).
+    public func abbreviationProbeQueries(rawPreedit: String) -> (queries: [String], expectedCharCount: Int)? {
+        guard !unlockedInput.isEmpty, unlockedInput.last != "'" else { return nil }
+        let chunks = unlockedInput.split(separator: "'", omittingEmptySubsequences: true)
+        guard let lastChunk = chunks.last else { return nil }
+        let tail = lastChunk.last!
+
+        let vowelMaskConsonants: [Character: [String]] = [
+            "2": ["b", "c"],
+            "3": ["d", "f"],
+            "6": ["m", "n"],
+        ]
+
+        // Case 1: Single trailing digit on 2/3/6 after locked segments or manual separator
+        // (e.g. locked `wo` + `6` -> `wo'm` for 我们).
+        if lastChunk.count == 1 {
+            guard let consonants = vowelMaskConsonants[tail],
+                  !lockedSegments.isEmpty || chunks.count > 1 else { return nil }
+            let prefixParts = lockedSegments.map(\.pinyin) + chunks.dropLast().map(String.init)
+            let base = prefixParts.joined(separator: "'")
+            let expected = lockedSegments.count + chunks.dropLast().count + 1
+            return (consonants.map { "\(base)'\($0)" }, expected)
+        }
+
+        // Case 2: Unsplit chunk `stem + tail` where `stem` is a valid full Mandarin syllable
+        // (2..6 digits, e.g. `6464` = ming, `546` = jin, `7436` = shen).
+        guard (3...7).contains(lastChunk.count) else { return nil }
+        let stem = String(lastChunk.dropLast())
+        guard Self.digitToSyllables[stem] != nil else { return nil }
+
+        let prefixParts = lockedSegments.map(\.pinyin) + chunks.dropLast().map(String.init) + [stem]
+        let base = prefixParts.joined(separator: "'")
+        let expected = lockedSegments.count + chunks.dropLast().count + 2
+
+        if let consonants = vowelMaskConsonants[tail] {
+            return (consonants.map { "\(base)'\($0)" }, expected)
+        }
+        // If Rime already split right before the trailing digit (e.g. `644` -> `64 4`),
+        // it already explored this abbreviation.
+        let trimmedPreedit = rawPreedit.trimmingCharacters(in: .whitespaces)
+        if trimmedPreedit.hasSuffix(" \(tail)") || trimmedPreedit.hasSuffix("'\(tail)") {
+            return nil
+        }
+        return (["\(base)'\(tail)"], expected)
     }
 
     /// Returns vertical left-column candidate pinyin options for the current active segment.
-    public func sidebarCandidates() -> [T9SyllableCandidate] {
+    /// When `candidates` (the current ranked Rime / T9SentenceDecoder candidates) are provided,
+    /// syllables appearing at the current segment position in top candidates are prioritized first
+    /// for one-tap contextual segmentation.
+    public func sidebarCandidates(from candidates: [Candidate] = []) -> [T9SyllableCandidate] {
+        // Case 0: User tapped a specific syllable in the top preedit bar -> show alternatives for that exact segment.
+        if let editIdx = editingSegmentIndex, cachedPreeditSegments.indices.contains(editIdx) {
+            let seg = cachedPreeditSegments[editIdx]
+            let options = Self.candidatesForExact(digits: seg.digits)
+            if options.isEmpty {
+                return [T9SyllableCandidate(pinyin: seg.text, digits: seg.digits, isSelected: true)]
+            }
+            return options.map { syl in
+                T9SyllableCandidate(pinyin: syl, digits: seg.digits, isSelected: syl == seg.text)
+            }
+        }
+
         let trimmed = String(unlockedInput.drop(while: { $0 == "'" }))
 
         // Case 1: There are unlocked digits -> show candidate syllables for the leading unlocked chunk.
         if !trimmed.isEmpty {
             let chunk = String(trimmed.prefix(while: { $0 != "'" }))
             guard !chunk.isEmpty else { return [] }
-            return Self.candidatesForPrefix(of: chunk)
+            let staticList = Self.candidatesForPrefix(of: chunk)
+            guard !candidates.isEmpty else { return staticList }
+
+            var boosted: [T9SyllableCandidate] = []
+            var seen = Set<String>()
+            let lockedCount = lockedSegments.count
+            for item in candidates.prefix(12) {
+                guard let comment = item.comment, !comment.isEmpty else { continue }
+                let parts = comment.split(separator: " ")
+                guard parts.count > lockedCount else { continue }
+                var locksMatch = true
+                for i in 0..<lockedCount where parts[i] != lockedSegments[i].pinyin[...] {
+                    locksMatch = false
+                    break
+                }
+                guard locksMatch else { continue }
+                let syl = String(parts[lockedCount])
+                let d = Self.digits(for: syl)
+                guard !d.isEmpty, chunk.hasPrefix(d), seen.insert(syl).inserted else { continue }
+                boosted.append(T9SyllableCandidate(pinyin: syl, digits: d, isSelected: false))
+            }
+            guard !boosted.isEmpty else { return staticList }
+            for item in staticList where seen.insert(item.pinyin).inserted {
+                boosted.append(item)
+            }
+            return boosted
         }
 
         // Case 2: All digits are locked -> show the last locked segment's alternatives with current selection highlighted.
@@ -126,7 +333,37 @@ public final class T9PinyinSession {
     /// - If unlocked digits remain: locks the chosen prefix and auto-advances to the remaining digits.
     /// - If all digits were already locked: tapping the highlighted syllable unlocks it; tapping another replaces it.
     public func selectSidebarCandidate(_ candidate: T9SyllableCandidate) {
-        let trimmed = String(unlockedInput.drop(while: { $0 == "'" }))
+        // Case 0: Mid-sentence edit triggered by tapping a syllable in the top preedit bar.
+        if let editIdx = editingSegmentIndex, cachedPreeditSegments.indices.contains(editIdx) {
+            editingSegmentIndex = nil
+            if editIdx < lockedSegments.count {
+                // Replace an already-locked segment in place, preserving everything after it.
+                let existing = lockedSegments[editIdx]
+                lockedSegments[editIdx] = T9LockedSegment(digits: existing.digits, pinyin: candidate.pinyin)
+                return
+            }
+            // Lock prefix segments 0..<editIdx at their displayed readings, lock editIdx to the chosen pinyin,
+            // and keep all subsequent segments as unlocked digits for Rime/decoder re-ranking.
+            var newLocked: [T9LockedSegment] = []
+            var newSeparators: [Bool] = []
+            for idx in 0..<editIdx {
+                let seg = cachedPreeditSegments[idx]
+                newLocked.append(T9LockedSegment(digits: seg.digits, pinyin: seg.text))
+                newSeparators.append(false)
+            }
+            let target = cachedPreeditSegments[editIdx]
+            newLocked.append(T9LockedSegment(digits: target.digits, pinyin: candidate.pinyin))
+            newSeparators.append(false)
+            let remainingDigits = cachedPreeditSegments[(editIdx + 1)...].map(\.digits).joined()
+            lockedSegments = newLocked
+            lockedTrailingSeparators = newSeparators
+            unlockedInput = remainingDigits
+            unlockedTouches = Array(repeating: nil, count: remainingDigits.count)
+            return
+        }
+
+        let leadingSepCount = unlockedInput.prefix(while: { $0 == "'" }).count
+        let trimmed = String(unlockedInput.dropFirst(leadingSepCount))
 
         if trimmed.isEmpty {
             guard let last = lockedSegments.last else { return }
@@ -135,6 +372,7 @@ public final class T9PinyinSession {
                 lockedSegments.removeLast()
                 _ = lockedTrailingSeparators.popLast()
                 unlockedInput = last.digits
+                unlockedTouches = Array(repeating: nil, count: last.digits.count)
             } else {
                 lockedSegments[lockedSegments.count - 1] = T9LockedSegment(
                     digits: last.digits,
@@ -149,10 +387,17 @@ public final class T9PinyinSession {
         let consumedDigits = String(trimmed.prefix(consumeCount))
         let afterConsumed = trimmed.dropFirst(consumeCount)
         let hadSeparator = afterConsumed.first == "'"
-        let remainder = afterConsumed.drop(while: { $0 == "'" })
+        let trailingSepCount = afterConsumed.prefix(while: { $0 == "'" }).count
+        let remainder = afterConsumed.dropFirst(trailingSepCount)
         lockedSegments.append(T9LockedSegment(digits: consumedDigits, pinyin: candidate.pinyin))
         lockedTrailingSeparators.append(hadSeparator && !remainder.isEmpty)
         unlockedInput = String(remainder)
+        let totalDrop = leadingSepCount + consumeCount + trailingSepCount
+        if unlockedTouches.count >= totalDrop {
+            unlockedTouches.removeFirst(totalDrop)
+        } else {
+            unlockedTouches = Array(repeating: nil, count: unlockedInput.count)
+        }
     }
 
     /// Backspace always unlocks the most recently locked syllable first (restoring its digits
@@ -161,24 +406,90 @@ public final class T9PinyinSession {
     /// Returns `true` if the session still has active input.
     @discardableResult
     public func backspace() -> Bool {
+        editingSegmentIndex = nil
         if let last = lockedSegments.popLast() {
             let hadSeparator = lockedTrailingSeparators.popLast() ?? false
             if hadSeparator && !unlockedInput.isEmpty && unlockedInput.first != "'" {
                 unlockedInput = last.digits + "'" + unlockedInput
+                unlockedTouches = Array(repeating: nil, count: last.digits.count + 1) + unlockedTouches
             } else {
                 unlockedInput = last.digits + unlockedInput
+                unlockedTouches = Array(repeating: nil, count: last.digits.count) + unlockedTouches
             }
             return !isEmpty
         }
         if !unlockedInput.isEmpty {
             unlockedInput.removeLast()
+            if !unlockedTouches.isEmpty {
+                unlockedTouches.removeLast()
+            }
             return !isEmpty
         }
         return false
     }
 
+    /// Consumes leading T9 digits corresponding to a partially committed sentence prefix
+    /// (given its space-separated pinyin reading, e.g. `"ni chi"`), leaving the remaining
+    /// digits in the session so decoding continues seamlessly with updated context.
+    /// Returns `true` if remaining input is still active in the session.
+    @discardableResult
+    public func consumeLeadingDigits(forReading reading: String?) -> Bool {
+        editingSegmentIndex = nil
+        guard let reading, !reading.isEmpty else {
+            reset()
+            return false
+        }
+        let targetDigits = Self.digits(for: reading)
+        guard !targetDigits.isEmpty else {
+            reset()
+            return false
+        }
+
+        var remainingToConsume = targetDigits.count
+        var newLocked: [T9LockedSegment] = []
+        var newSeps: [Bool] = []
+        var unlockedPrefixToPrepend = ""
+
+        for (idx, seg) in lockedSegments.enumerated() {
+            if remainingToConsume <= 0 {
+                newLocked.append(seg)
+                newSeps.append(idx < lockedTrailingSeparators.count ? lockedTrailingSeparators[idx] : false)
+            } else if remainingToConsume >= seg.digits.count {
+                remainingToConsume -= seg.digits.count
+            } else {
+                // Partial split inside a locked segment: unlock its remainder.
+                let leftover = String(seg.digits.dropFirst(remainingToConsume))
+                unlockedPrefixToPrepend += leftover
+                remainingToConsume = 0
+            }
+        }
+
+        let newUnlocked = unlockedPrefixToPrepend + unlockedInput
+        var idx = newUnlocked.startIndex
+        while remainingToConsume > 0 && idx < newUnlocked.endIndex {
+            let ch = newUnlocked[idx]
+            if ("2"..."9").contains(ch) {
+                remainingToConsume -= 1
+            }
+            idx = newUnlocked.index(after: idx)
+        }
+        // Strip leading manual separators left immediately after the consumed prefix.
+        while idx < newUnlocked.endIndex && newUnlocked[idx] == "'" {
+            idx = newUnlocked.index(after: idx)
+        }
+        let tail = String(newUnlocked[idx...])
+
+        lockedSegments = newLocked
+        lockedTrailingSeparators = newSeps
+        unlockedInput = tail
+        unlockedTouches = Array(repeating: nil, count: tail.count)
+        cachedPreeditSegments.removeAll()
+        return !isEmpty
+    }
+
     /// Re-synchronizes session after Rime commits a partial candidate and leaves a remaining preedit.
     public func syncAfterRimePartialCommit(remainingRimePreedit: String) {
+        editingSegmentIndex = nil
         let cleaned = remainingRimePreedit
             .replacingOccurrences(of: " ", with: "")
             .trimmingCharacters(in: CharacterSet(charactersIn: "'"))
@@ -209,6 +520,7 @@ public final class T9PinyinSession {
             }
         }
         unlockedInput = pendingUnlocked.joined(separator: "'")
+        unlockedTouches = Array(repeating: nil, count: unlockedInput.count)
     }
 
     // MARK: - Static Mandarin Pinyin & T9 Mapping Tables

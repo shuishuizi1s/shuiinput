@@ -10,7 +10,14 @@ import UniformTypeIdentifiers
 #endif
 
 @MainActor public final class ClipboardHub: ObservableObject {
-  public static let shared = ClipboardHub()
+  private static var didInitializeShared = false
+  public static let shared: ClipboardHub = {
+    didInitializeShared = true
+    return ClipboardHub()
+  }()
+  public static func stopIfInitialized() {
+    if didInitializeShared { shared.stop() }
+  }
   private let store: ClipStore
   private let defaults: UserDefaults
   private let link: LocalLink
@@ -33,6 +40,14 @@ import UniformTypeIdentifiers
   private var timeout: Task<Void, Never>?
   private var pageSize = 10
   private var isKeyboard: Bool { Bundle.main.bundleURL.pathExtension == "appex" }
+  private static let remoteClipboardType = "com.apple.is-remote-clipboard"
+  private var isRemotePasteboard: Bool {
+    #if os(macOS)
+      board.types?.contains(.init(Self.remoteClipboardType)) == true
+    #else
+      UIPasteboard.general.contains(pasteboardTypes: [Self.remoteClipboardType])
+    #endif
+  }
   @Published public private(set) var items = [Clip]()
   @Published public private(set) var localStatus = "尚未配对"
   @Published public private(set) var cloudStatus = "未开启"
@@ -115,7 +130,11 @@ import UniformTypeIdentifiers
   }
   public func newPair() -> String? {
     guard let data = PairingKey.make(), PairingKey.save(data) else {
-      message = "无法写入钥匙串"
+      #if os(macOS)
+        message = "无法保存配对密钥"
+      #else
+        message = "无法写入钥匙串"
+      #endif
       return nil
     }
     defaults.set(Date().timeIntervalSince1970, forKey: "clips.pairStart")
@@ -124,13 +143,19 @@ import UniformTypeIdentifiers
     return PairingKey.format(data)
   }
   #if os(macOS)
-    func copyPairingCode(_ code: String) -> Bool {
+    public func currentPairingCode() -> String? {
+      PairingKey.get().map { PairingKey.format($0) }
+    }
+    public func pairingQRImage(for code: String) -> CGImage? {
+      PairingKey.qrImage(code)
+    }
+    public func copyPairingCode(_ code: String) -> Bool {
       guard PairingKey.isFormattedCode(code) else { return false }
       let item = NSPasteboardItem()
       guard item.setString(code, forType: .string),
         item.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
       else { return false }
-      board.clearContents()
+      board.prepareForNewContents(with: .currentHostOnly)
       guard board.writeObjects([item]) else { return false }
       remember(board.changeCount)
       return true
@@ -198,6 +223,11 @@ import UniformTypeIdentifiers
       message = "允许完全访问后可同步"
       return
     }
+    // Keep keyboard extension lightweight: local SQLite read/manual capture only.
+    // Network (LocalLink), CloudKit sync, and background polling live exclusively in the host app.
+    if isKeyboard {
+      return
+    }
     paired = defaults.bool(forKey: "clips.paired") && PairingKey.get() != nil
     localStatus = paired ? "等待配对设备上线" : "尚未配对"
     cloudStatus = hasCloud ? "未开启" : "当前签名未启用 iCloud"
@@ -222,11 +252,17 @@ import UniformTypeIdentifiers
     let remembered = defaults.object(forKey: "clips.counter") as? Int
     previousCount = remembered
     nextCloud = .distantPast
-    tick()
     #if os(macOS)
+      tick()
       let interval = 0.45
     #else
+      // Defer initial pasteboard / Bonjour tick off the immediate foreground activation frame.
       let interval = 0.8
+      let session = activityID
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+        guard let self, self.active, self.activityID == session else { return }
+        self.tick()
+      }
     #endif
     timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { self?.tick() }
@@ -240,6 +276,7 @@ import UniformTypeIdentifiers
     syncTask = nil
     finishTransfer()
     link.stop()
+    store.close()
     cloud = nil
     activityID = UUID()
     reading = false
@@ -314,6 +351,10 @@ import UniformTypeIdentifiers
       readMac(n, retry: 0, manual: manual)
     #else
       let board = UIPasteboard.general
+      if !manual && board.contains(pasteboardTypes: [Self.remoteClipboardType]) {
+        remember(n)
+        return
+      }
       guard board.hasImages || board.hasURLs || board.hasStrings else {
         remember(n)
         return
@@ -392,7 +433,8 @@ import UniformTypeIdentifiers
       guard
         pb.name != .general
           || !sources.contains(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""),
-        pb.types?.contains(where: { excluded.contains($0.rawValue) }) != true
+        pb.types?.contains(where: { excluded.contains($0.rawValue) }) != true,
+        manual || pb.types?.contains(.init(Self.remoteClipboardType)) != true
       else {
         remember(count)
         return
@@ -463,7 +505,7 @@ import UniformTypeIdentifiers
     // Each device uploads its own captures only. Remote thumbnails never block the upload queue.
     guard store.insert(row, share: true, uploaded: true, preview: preview) else { return }
     reload()
-    guard !historyOnly, !reading, count == previousCount,
+    guard !historyOnly, !reading, count == previousCount || isRemotePasteboard,
       MirrorRule.allows(row, previous: prior, captured: count, current: boardCount)
     else { return }
     if row.image { fetch(row, manual: false) } else { write(row, data: nil) }
@@ -480,10 +522,10 @@ import UniformTypeIdentifiers
     #if os(macOS)
       let pb = board
       if let data, let type = ClipImage.type(data) {
-        pb.clearContents()
+        pb.prepareForNewContents(with: .currentHostOnly)
         pb.setData(data, forType: .init(type))
       } else if let text = row.text {
-        pb.clearContents()
+        pb.prepareForNewContents(with: .currentHostOnly)
         pb.setString(text, forType: .string)
       } else {
         return

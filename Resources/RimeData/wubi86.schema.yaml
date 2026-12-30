@@ -10,6 +10,10 @@ switches:
     reset: 0
   - name: full_shape
     reset: 0
+  - name: emoji
+    reset: 1
+  - name: traditionalization
+    reset: 0
 
 engine:
   processors:
@@ -31,7 +35,19 @@ engine:
     - punct_translator
     - table_translator
   filters:
+    - simplifier@emoji
+    - simplifier@traditionalization
     - uniquifier
+
+emoji:
+  opencc_config: emoji.json
+  option_name: emoji
+  tips: none
+
+traditionalization:
+  opencc_config: s2t.json
+  option_name: traditionalization
+  tips: none
 
 speller:
   alphabet: abcdefghijklmnopqrstuvwxy

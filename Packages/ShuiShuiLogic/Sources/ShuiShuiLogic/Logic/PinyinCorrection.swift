@@ -5,6 +5,7 @@ public extension CompositionState {
     /// Rime candidate so selection and user-dictionary learning keep working.
     func correctingPinyin(strength: CorrectionStrength, touches: [LetterTouch?]) -> CompositionState {
         guard strength == .standard || strength == .enhanced, committedText == nil,
+              !preedit.contains("'"),
               let first = candidates.first?.comment else { return self }
         let raw = Array(preedit.filter { $0 != " " }.utf8)
         guard (4...48).contains(raw.count), raw.allSatisfy({ (97...122).contains($0) }) else { return self }
@@ -50,7 +51,7 @@ public extension CompositionState {
 
     func expandedCandidates(_ page: [Candidate]) -> [Candidate] {
         guard !page.isEmpty else { return candidates }
-        if candidates.contains(where: { $0.isT9Sentence }) {
+        if candidates.contains(where: { $0.isRecalledSentence || $0.isT9Sentence || $0.isT9Abbreviation || $0.isT9TypoCorrection || $0.isT9Learned || $0.isMixedEnglish || $0.isSentenceFinalParticle }) {
             let visible = Set(candidates.map(\.text))
             return candidates + page.filter { !visible.contains($0.text) }
         }

@@ -4,17 +4,19 @@ import Foundation
 
 let src = "Packages/ShuiShuiKit/Sources/"
 let logic: Target.Dependency = .product(name: "ShuiShuiLogic", package: "ShuiShuiLogic")
-let library = ProcessInfo.processInfo.environment["RIME_DYLIB"]
-    ?? "/Library/Input Methods/Squirrel.app/Contents/Frameworks/librime.1.dylib"
 let package = Package(name: "ShuiShuiMac", platforms: [.macOS(.v14)],
     dependencies: [.package(path: "Packages/ShuiShuiLogic")],
     targets: [
-        .target(name: "ShuiShuiRimeObjC", path: src + "ShuiShuiRimeObjC",
-                publicHeadersPath: "include", cSettings: [.unsafeFlags(["-fobjc-arc"])]),
+        .binaryTarget(name: "librime", path: "Frameworks/librime.xcframework"),
+        .target(name: "ShuiShuiRimeObjC", dependencies: ["librime"], path: src + "ShuiShuiRimeObjC",
+                publicHeadersPath: "include", cSettings: [.unsafeFlags(["-fobjc-arc"])],
+                linkerSettings: [.linkedLibrary("c++")]),
         .target(name: "ShuiShuiRimeEngine", dependencies: [logic, "ShuiShuiRimeObjC"],
                 path: src + "ShuiShuiRimeEngine"),
         .executableTarget(name: "ShuiShuiMac", dependencies: [logic, "ShuiShuiRimeEngine",
             .product(name: "ShuiShuiCloudSuggestions", package: "ShuiShuiLogic")],
-            path: "Mac/Input", linkerSettings: [.unsafeFlags([library, "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
-        .executableTarget(name: "ShuiShuiClipboard", dependencies: [logic], path: "Mac/Companion")
+            path: "Mac/Input"),
+        .executableTarget(name: "ShuiShuiClipboard", dependencies: [logic], path: "Mac/Companion"),
+        .executableTarget(name: "T9Benchmark", dependencies: [logic, "ShuiShuiRimeEngine", "ShuiShuiRimeObjC"],
+            path: "Scripts/T9Benchmark", exclude: ["corpus_default.tsv"])
     ])

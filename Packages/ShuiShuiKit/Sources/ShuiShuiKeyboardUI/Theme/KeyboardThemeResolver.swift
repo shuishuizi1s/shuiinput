@@ -7,13 +7,32 @@ extension UIColor {
     }
 }
 
+extension KeyboardThemeTokens {
+    var gridFace: UIColor {
+        UIColor(keyBackground).withAlphaComponent(CGFloat(gridFaceOpacity))
+    }
+
+    /// Reuse the function key's neutral 1% fill for otherwise clear controls.
+    /// Keep it off the tray and reset it when switching to the floating theme.
+    var controlUnderlay: UIColor {
+        isSeamlessGrid ? UIColor(functionKeyBackground) : .clear
+    }
+}
+
 public enum KeyboardThemeResolver {
     public static func tokens(
         for traitCollection: UITraitCollection,
-        style: KeyboardVisualStyle = .nativePrecision
+        style: KeyboardVisualStyle = .nativePrecision,
+        seamlessGlass: Bool = false,
+        accentColorHex: UInt32? = nil
     ) -> KeyboardThemeTokens {
         let isDark = (traitCollection.userInterfaceStyle == .dark)
-        return KeyboardThemeTokens.tokens(style: style, isDark: isDark)
+        return KeyboardThemeTokens.tokens(
+            style: style,
+            isDark: isDark,
+            seamlessGlass: seamlessGlass,
+            accentColorHex: accentColorHex
+        )
     }
 
     /// Snaps a floating-point layout value to physical screen pixels to eliminate uneven 1px seams.
