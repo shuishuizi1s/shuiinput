@@ -12,6 +12,8 @@ switches:
     reset: 0
   - name: emoji
     reset: 1
+  - name: symbol
+    reset: 1
   - name: traditionalization
     reset: 0
 
@@ -36,12 +38,17 @@ engine:
     - script_translator
   filters:
     - simplifier@emoji
+    - simplifier@symbol
     - simplifier@traditionalization
     - uniquifier
 
 emoji:
   opencc_config: emoji.json
   option_name: emoji
+  tips: none
+symbol:
+  opencc_config: symbol.json
+  option_name: symbol
   tips: none
 
 traditionalization:

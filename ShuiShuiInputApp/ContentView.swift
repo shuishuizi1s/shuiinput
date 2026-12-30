@@ -2,7 +2,6 @@ import Contacts
 import SwiftUI
 import UIKit
 import ShuiShuiLogic
-import ShuiShuiRimeEngine
 
 @MainActor
 final class AppViewModel: ObservableObject {
@@ -60,6 +59,7 @@ final class AppViewModel: ObservableObject {
     @Published var traditionalChinese: Bool
     @Published var pinyinCorrectionStrength: CorrectionStrength
     @Published var englishCorrectionStrength: CorrectionStrength
+    @Published var enableT9TouchCorrection: Bool
     @Published var doubleSpacePeriod: Bool
     @Published var mixedEnglishInput: Bool
     @Published var keyboardHeight: Double
@@ -90,6 +90,7 @@ final class AppViewModel: ObservableObject {
         self.traditionalChinese = preferences.traditionalChinese
         self.pinyinCorrectionStrength = preferences.pinyinCorrectionStrength
         self.englishCorrectionStrength = preferences.englishCorrectionStrength
+        self.enableT9TouchCorrection = preferences.enableT9TouchCorrection
         self.doubleSpacePeriod = preferences.doubleSpacePeriod
         self.mixedEnglishInput = preferences.mixedEnglishInput
         self.keyboardHeight = preferences.keyboardHeight
@@ -251,6 +252,8 @@ final class AppViewModel: ObservableObject {
         if enableEmojiCandidates != storedEmoji { enableEmojiCandidates = storedEmoji }
         let storedTraditional = preferences.traditionalChinese
         if traditionalChinese != storedTraditional { traditionalChinese = storedTraditional }
+        let storedT9TouchCorrection = preferences.enableT9TouchCorrection
+        if enableT9TouchCorrection != storedT9TouchCorrection { enableT9TouchCorrection = storedT9TouchCorrection }
         let storedSpaceTrackpad = preferences.enableSpaceTrackpad
         if enableSpaceTrackpad != storedSpaceTrackpad { enableSpaceTrackpad = storedSpaceTrackpad }
     }
@@ -269,6 +272,7 @@ final class AppViewModel: ObservableObject {
         preferences.traditionalChinese = traditionalChinese
         preferences.pinyinCorrectionStrength = pinyinCorrectionStrength
         preferences.englishCorrectionStrength = englishCorrectionStrength
+        preferences.enableT9TouchCorrection = enableT9TouchCorrection
         preferences.doubleSpacePeriod = doubleSpacePeriod
         preferences.mixedEnglishInput = mixedEnglishInput
         if abs(preferences.keyboardHeight - keyboardHeight) > 0.001 {
@@ -277,22 +281,14 @@ final class AppViewModel: ObservableObject {
         preferences.candidateFontSize = candidateFontSize
     }
 
-    func deployRimeSchemas(force: Bool = false) async {
+    func prepareLexicon(force: Bool = false) async {
         guard dictionaryStatus != .preparing, force || dictionaryStatus == nil else { return }
         dictionaryStatus = .preparing
 
-        // Even locating the App Group performs a write probe. Keep the entire check off the UI thread.
         let ready = await Task.detached(priority: .utility) {
-            let preferences = PreferencesStore()
-            if force {
-                RimeEngineAdapter(preferences: preferences, fullMaintenanceOnStart: true).redeployAllSchemas()
-            } else {
-                let dirs = RimeDataProvisioner.provisionIfNeeded(preferences: preferences)
-                // Bundled tables need no Rime session or user dictionary lock in the host app.
-                if RimeDataProvisioner.hasPrebuiltArtifacts(in: dirs.userDataDir) { return true }
-                RimeEngineAdapter(preferences: preferences, fullMaintenanceOnStart: true).startIfNeeded()
-            }
-            return RimeDataProvisioner.hasPrebuiltArtifacts(in: RimeDataProvisioner.directories().userDataDir)
+            T9PinyinSession.prepareStandaloneResources()
+            let engine = StandaloneChineseEngine(preferences: PreferencesStore())
+            return engine.warmUpSchema("shuishui_pinyin_smart") && engine.warmUpSchema("wubi86")
         }.value
         dictionaryStatus = ready ? .ready : .failed
     }
@@ -311,7 +307,8 @@ final class AppViewModel: ObservableObject {
 
     func resetUserDictionary() {
         preferences.userDictionaryResetGeneration += 1
-        RimeDataProvisioner.resetUserDictionary()
+        T9PersonalFrequencyStore(defaults: preferences.storageDefaults).clearAll()
+        PersonalPredictionStore(defaults: preferences.storageDefaults).clearAll()
         dictionaryStatus = .reset
     }
 }
@@ -378,7 +375,7 @@ struct ContentView: View {
             }
         }
         .task {
-            await vm.deployRimeSchemas()
+            await vm.prepareLexicon()
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else {
@@ -441,7 +438,7 @@ struct ContentView: View {
 
             if let status = vm.dictionaryStatus, status != .preparing {
                 Button {
-                    Task { await vm.deployRimeSchemas(force: true) }
+                    Task { await vm.prepareLexicon(force: true) }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: status == .failed ? "arrow.clockwise" : "checkmark.circle.fill")

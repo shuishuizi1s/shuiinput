@@ -19,7 +19,14 @@ let package = Package(
         .target(
             name: "ShuiShuiLogic",
             path: "Sources/ShuiShuiLogic",
-            resources: [.copy("Resources/English.symspell"), .copy("Resources/Predictions.txt"), .copy("Resources/Mandarin.t9")]
+            resources: [
+                .copy("Resources/English.symspell"),
+                .copy("Resources/Predictions.txt"),
+                .copy("Resources/Mandarin.t9"),
+                .copy("Resources/MandarinExtraChars.txt"),
+                .copy("Resources/EmojiSymbolMap.txt"),
+                .copy("Resources/Wubi86.txt"),
+            ]
         ),
         .testTarget(
             name: "ShuiShuiLogicTests",

@@ -1,6 +1,5 @@
 import UIKit
 import ShuiShuiLogic
-import ShuiShuiRimeEngine
 import ShuiShuiKeyboardUI
 
 private final class AudioFeedbackInputView: UIInputView, UIInputViewAudioFeedback {
@@ -10,10 +9,8 @@ private final class AudioFeedbackInputView: UIInputView, UIInputViewAudioFeedbac
 final class KeyboardViewController: UIInputViewController {
     private let preferences = PreferencesStore()
     private let phraseStore = PhraseClipboardStore()
-    private lazy var engine = RimeEngineAdapter(
-        bundle: .main,
-        preferences: preferences,
-        fullMaintenanceOnStart: false
+    private lazy var engine = StandaloneChineseEngine(
+        preferences: preferences
     )
     private lazy var rootKeyboardView = ShuiShuiKeyboardRootView(
         engine: engine,
@@ -83,6 +80,18 @@ final class KeyboardViewController: UIInputViewController {
             name: .NSExtensionHostDidEnterBackground,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleExtensionDidResume),
+            name: .NSExtensionHostDidBecomeActive,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleExtensionDidResume),
+            name: .NSExtensionHostWillEnterForeground,
+            object: nil
+        )
     }
 
     deinit {
@@ -93,6 +102,15 @@ final class KeyboardViewController: UIInputViewController {
         HapticController.shared.keyboardWillDisappear()
         ClipboardHub.stopIfInitialized()
         rootKeyboardView.flushUserDictionaryNow()
+    }
+
+    @objc private func handleExtensionDidResume() {
+        guard isViewLoaded, view.window != nil else { return }
+        HapticController.shared.keyboardWillAppear(
+            hapticsEnabled: preferences.enableHaptics,
+            soundEnabled: preferences.enableKeySound,
+            hasFullAccess: hasFullAccess
+        )
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -125,13 +143,13 @@ final class KeyboardViewController: UIInputViewController {
         rootKeyboardView.checkClipboardForVerificationCode()
         // Ensure warmup is active if mode changed between viewDidLoad and viewDidAppear.
         rootKeyboardView.activateEngineIfNeeded()
+        rootKeyboardView.scheduleAlternateKeyboardPrewarm()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         HapticController.shared.keyboardWillDisappear()
         ClipboardHub.stopIfInitialized()
         rootKeyboardView.flushUserDictionaryNow()
-        rootKeyboardView.suspendLanguageModel()
         super.viewWillDisappear(animated)
     }
 

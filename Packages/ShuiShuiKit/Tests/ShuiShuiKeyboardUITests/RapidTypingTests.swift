@@ -1,7 +1,6 @@
 import XCTest
 import UIKit
 import ShuiShuiLogic
-import ShuiShuiRimeEngine
 @testable import ShuiShuiKeyboardUI
 
 @MainActor
@@ -150,9 +149,7 @@ final class RapidTypingTests: XCTestCase {
         let prefs = PreferencesStore(defaults: defaults)
         prefs.currentMode = .pinyin26
         prefs.enableHaptics = false
-        let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../../../Resources").standardizedFileURL
-        let engine = RimeEngineAdapter(bundle: try XCTUnwrap(Bundle(url: resources)), preferences: prefs)
+        let engine = StandaloneChineseEngine(preferences: prefs)
         XCTAssertTrue(engine.selectSchema(prefs.pinyinCorrectionStrength.pinyinSchema))
         let proxy = Proxy()
         let root = ShuiShuiKeyboardRootView(engine: engine, preferences: prefs)

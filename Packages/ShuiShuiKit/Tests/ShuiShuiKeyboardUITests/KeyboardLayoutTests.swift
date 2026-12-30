@@ -809,6 +809,70 @@ final class KeyboardLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testQwertyAndT9InterKeyGapsHaveRenderedPixelsAndHitTargets() throws {
+        func alpha(_ view: UIView, x: CGFloat, y: CGFloat) throws -> UInt8 {
+            let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1,
+                bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+            context.translateBy(x: -x, y: -y)
+            view.layer.render(in: context)
+            return try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)[3]
+        }
+
+        let frame = CGRect(x: 0, y: 0, width: 393, height: 204)
+        let qwerty = QwertyKeyboardView(frame: frame)
+        let nine = T9KeyboardView(frame: frame)
+        let gapThemes = KeyboardVisualStyle.allCases
+            .filter { $0 != .seamlessGrid }
+            .flatMap { style in
+                [false, true].map { KeyboardThemeTokens.tokens(style: style, isDark: $0) }
+            }
+
+        for theme in gapThemes {
+            qwerty.updateState(mode: .pinyin26, shiftState: .off, isComposing: false, theme: theme)
+            nine.updateState(activePunctuation: nil, isComposing: false, pinyinCandidates: [], theme: theme)
+            qwerty.layoutIfNeeded()
+            nine.layoutIfNeeded()
+
+            let q = try XCTUnwrap(qwerty.keyViews["qwerty.q"])
+            let w = try XCTUnwrap(qwerty.keyViews["qwerty.w"])
+            let a = try XCTUnwrap(qwerty.keyViews["qwerty.a"])
+            let s = try XCTUnwrap(qwerty.keyViews["qwerty.s"])
+
+            let qwertyGapPoints = [
+                CGPoint(x: (q.frame.maxX + w.frame.minX) * 0.5, y: q.frame.midY),
+                CGPoint(x: q.frame.midX, y: (q.frame.maxY + a.frame.minY) * 0.5),
+                CGPoint(x: (a.frame.maxX + s.frame.minX) * 0.5, y: (q.frame.maxY + a.frame.minY) * 0.5),
+            ]
+            for point in qwertyGapPoints {
+                let opacity = try alpha(qwerty, x: point.x, y: point.y)
+                XCTAssertTrue((1...5).contains(opacity), "QWERTY gap alpha = \(opacity)/255 for \(theme.style) dark=\(theme.isDark)")
+                XCTAssertNotNil(qwerty.keyID(at: point), "QWERTY gap missed hit target at \(point)")
+                XCTAssertTrue(qwerty.hitTest(point, with: nil) === qwerty)
+            }
+
+            let d2 = try XCTUnwrap(nine.keyViews["t9.2"])
+            let d3 = try XCTUnwrap(nine.keyViews["t9.3"])
+            let d5 = try XCTUnwrap(nine.keyViews["t9.5"])
+            let t9GapPoints = [
+                CGPoint(x: (d2.frame.maxX + d3.frame.minX) * 0.5, y: d2.frame.midY),
+                CGPoint(x: d2.frame.midX, y: (d2.frame.maxY + d5.frame.minY) * 0.5),
+            ]
+            for point in t9GapPoints {
+                let opacity = try alpha(nine, x: point.x, y: point.y)
+                XCTAssertTrue((1...5).contains(opacity), "T9 gap alpha = \(opacity)/255 for \(theme.style) dark=\(theme.isDark)")
+                XCTAssertNotNil(nine.keyID(at: point), "T9 gap missed hit target at \(point)")
+            }
+        }
+
+        // Switching back to seamless grid clears the container underlay.
+        qwerty.updateState(mode: .pinyin26, shiftState: .off, isComposing: false, theme: .seamlessGridLight)
+        nine.updateState(activePunctuation: nil, isComposing: false, pinyinCandidates: [], theme: .seamlessGridDark)
+        XCTAssertEqual(qwerty.backgroundColor, .clear)
+        XCTAssertEqual(nine.backgroundColor, .clear)
+    }
+
+    @MainActor
     func testOnlyLetterKeysSkipSeamlessUnderlay() throws {
         let frame = CGRect(x: 0, y: 0, width: 393, height: 204)
         let nine = T9KeyboardView(frame: frame)
@@ -1931,6 +1995,14 @@ final class KeyboardLayoutTests: XCTestCase {
             XCTAssertEqual(body.subviews.filter { !$0.isHidden }.count, 1, "style=\(style)")
             XCTAssertEqual(letters.frame, body.bounds, "style=\(style)")
 
+            // Same-surface switches (全拼 -> 英文 -> 五笔) stay on the live QWERTY surface without full-panel transition animation.
+            root.topBarDidSelectMode(.english)
+            XCTAssertNil(letters.layer.animation(forKey: "com.shuishui.panelTransition"), "style=\(style)")
+            XCTAssertEqual(body.subviews.filter { !$0.isHidden }.count, 1, "style=\(style)")
+            root.topBarDidSelectMode(.wubi86)
+            XCTAssertNil(letters.layer.animation(forKey: "com.shuishui.panelTransition"), "style=\(style)")
+            XCTAssertEqual(body.subviews.filter { !$0.isHidden }.count, 1, "style=\(style)")
+
             root.topBarDidToggleDrawer(.quickSettings)
             root.layoutIfNeeded()
             XCTAssertEqual(body.subviews.filter { !$0.isHidden }.count, 1, "style=\(style)")
@@ -1948,6 +2020,45 @@ final class KeyboardLayoutTests: XCTestCase {
             root.topBarDidSelectMode(.t9)
             root.layoutIfNeeded()
             XCTAssertEqual(body.subviews.filter { !$0.isHidden }.count, 1, "style=\(style)")
+        }
+    }
+
+    @MainActor
+    func testModeSwitcherHasNoTransparentDeadZonesAcrossAllThemes() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = PreferencesStore(defaults: defaults)
+        prefs.currentMode = .t9
+        let root = ShuiShuiKeyboardRootView(engine: TestEngine(), preferences: prefs)
+        let bar = try XCTUnwrap(root.subviews.compactMap { $0 as? TopBarView }.first)
+        let switcher = try XCTUnwrap(bar.descendants.compactMap { $0 as? ModeSwitcherView }.first)
+        let buttons = switcher.subviews.compactMap { $0 as? UIButton }
+        XCTAssertEqual(buttons.count, InputMode.allCases.count)
+
+        for style in KeyboardVisualStyle.allCases {
+            prefs.visualStyle = style
+            root.syncPreferencesAndTheme()
+            root.frame = CGRect(x: 0, y: 0, width: 393, height: 264)
+            root.layoutIfNeeded()
+
+            var rootAlpha: CGFloat = 0
+            XCTAssertTrue(root.backgroundColor?.getRed(nil, green: nil, blue: nil, alpha: &rootAlpha) == true, "style=\(style)")
+            XCTAssertGreaterThanOrEqual(rootAlpha, 0.01, "Keyboard root view must carry >=1% underlay to prevent dead zones, style=\(style)")
+
+            for button in buttons {
+                var alpha: CGFloat = 0
+                XCTAssertTrue(button.backgroundColor?.getRed(nil, green: nil, blue: nil, alpha: &alpha) == true, "style=\(style)")
+                XCTAssertGreaterThanOrEqual(alpha, 0.01, "Mode button must carry >=1% fill to avoid iOS remote hit-test dead zones, style=\(style)")
+            }
+
+            // Sweep the entire toolbar width including left/right outer padding and the gap between 五 and 剪贴板.
+            for y in [CGFloat(0.5), bar.frame.minY + 1, bar.frame.midY, bar.frame.maxY - 0.5] {
+                for x in stride(from: CGFloat(0.5), to: root.bounds.width - 0.5, by: 4.0) {
+                    let hit = root.hitTest(CGPoint(x: x, y: y), with: nil)
+                    XCTAssertTrue(hit is UIControl, "Dead zone at (\(x), \(y)) in style=\(style), hit=\(String(describing: hit))")
+                }
+            }
         }
     }
 

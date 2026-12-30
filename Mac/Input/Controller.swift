@@ -2,7 +2,6 @@ import AppKit
 import InputMethodKit
 import ShuiShuiCloudSuggestions
 import ShuiShuiLogic
-import ShuiShuiRimeEngine
 
 private extension RGBAColor {
   func nsColor(alpha overrideAlpha: CGFloat? = nil) -> NSColor {
@@ -1221,10 +1220,31 @@ final class CandidateWindow: NSPanel {
 @objc(ShuiInputController)
 @MainActor class ShuiInputController: IMKInputController {
   private static let prefs = PreferencesStore.macInputMethod()
-  private static let engine = RimeEngineAdapter(preferences: prefs)
+  private static let engine: StandaloneChineseEngine = {
+    configureDesktopLexiconResources()
+    return StandaloneChineseEngine(preferences: prefs)
+  }()
   private static let model = DeviceLanguageModel()
   private static weak var owner: ShuiInputController?
   private static var prefsObserverInstalled = false
+
+  private static func configureDesktopLexiconResources() {
+    let fm = FileManager.default
+    let resURL = Bundle.main.resourceURL
+    let mandarinCandidates = [
+      resURL?.appendingPathComponent("Mandarin_full.t9"),
+      resURL?.appendingPathComponent("RimeData/Mandarin_full.t9"),
+    ].compactMap { $0 }
+    let gramCandidates = [
+      resURL?.appendingPathComponent("wanxiang-lts-zh-hans.gram"),
+      resURL?.appendingPathComponent("RimeData/wanxiang-lts-zh-hans.gram"),
+    ].compactMap { $0 }
+    let mandarinURL = mandarinCandidates.first { fm.fileExists(atPath: $0.path) }
+    let gramURL = gramCandidates.first { fm.fileExists(atPath: $0.path) }
+    if mandarinURL != nil || gramURL != nil {
+      StandaloneChineseEngine.configureDesktopLexicon(mandarinURL: mandarinURL, grammarURL: gramURL)
+    }
+  }
 
   private static func installPreferencesObserverIfNeeded() {
     guard !prefsObserverInstalled else { return }
@@ -1242,6 +1262,7 @@ final class CandidateWindow: NSPanel {
 
   private func handleExternalPreferencesChange() {
     spelling = EnglishCorrectionSession()
+    Self.engine.setOption("wubi_auto_commit", value: wubiAutoCommit)
     if prediction && Self.prefs.predictionMode == .off {
       reset()
     } else if !choices.isEmpty {
@@ -1263,18 +1284,18 @@ final class CandidateWindow: NSPanel {
   private var recentCommittedTail = ""
   private var canPage = false
   private var mode: InputMode {
-    get { InputMode(rawValue: UserDefaults.standard.string(forKey: "macMode") ?? "") ?? .pinyin26 }
-    set { UserDefaults.standard.set(newValue.rawValue, forKey: "macMode") }
+    get { InputMode(rawValue: UserDefaults.standard.string(forKey: MacPreferenceKey.mode) ?? "") ?? .pinyin26 }
+    set { UserDefaults.standard.set(newValue.rawValue, forKey: MacPreferenceKey.mode) }
   }
   private var lastChineseMode: InputMode {
     get {
       let saved = InputMode(
-        rawValue: UserDefaults.standard.string(forKey: "macLastChineseMode") ?? "")
+        rawValue: UserDefaults.standard.string(forKey: MacPreferenceKey.lastChineseMode) ?? "")
       return saved == .wubi86 ? .wubi86 : .pinyin26
     }
     set {
       if newValue != .english {
-        UserDefaults.standard.set(newValue.rawValue, forKey: "macLastChineseMode")
+        UserDefaults.standard.set(newValue.rawValue, forKey: MacPreferenceKey.lastChineseMode)
       }
     }
   }
@@ -1282,23 +1303,26 @@ final class CandidateWindow: NSPanel {
   private static let shiftKeyCodes: Set<UInt16> = [56, 60]
   private var isWubiLookup: Bool { code.hasPrefix("z") && mode == .wubi86 }
   private var wubiAutoCommit: Bool {
-    get { UserDefaults.standard.object(forKey: "macWubiFourCodeAutoCommit") as? Bool ?? true }
-    set { UserDefaults.standard.set(newValue, forKey: "macWubiFourCodeAutoCommit") }
+    get { UserDefaults.standard.object(forKey: MacPreferenceKey.wubiFourCodeAutoCommit) as? Bool ?? true }
+    set {
+      UserDefaults.standard.set(newValue, forKey: MacPreferenceKey.wubiFourCodeAutoCommit)
+      Self.engine.setOption("wubi_auto_commit", value: newValue)
+    }
   }
   private var fullWidth: Bool {
-    get { UserDefaults.standard.bool(forKey: "macFullWidth") }
-    set { UserDefaults.standard.set(newValue, forKey: "macFullWidth") }
+    get { UserDefaults.standard.bool(forKey: MacPreferenceKey.fullWidth) }
+    set { UserDefaults.standard.set(newValue, forKey: MacPreferenceKey.fullWidth) }
   }
   private var smartPunctuation: Bool {
-    get { UserDefaults.standard.object(forKey: "macSmartPunctuation") as? Bool ?? true }
-    set { UserDefaults.standard.set(newValue, forKey: "macSmartPunctuation") }
+    get { UserDefaults.standard.object(forKey: MacPreferenceKey.smartPunctuation) as? Bool ?? true }
+    set { UserDefaults.standard.set(newValue, forKey: MacPreferenceKey.smartPunctuation) }
   }
   private var candidateStyle: MacCandidateStyle {
     get {
-      MacCandidateStyle(rawValue: UserDefaults.standard.string(forKey: "macCandidateStyle") ?? "")
+      MacCandidateStyle(rawValue: UserDefaults.standard.string(forKey: MacPreferenceKey.candidateStyle) ?? "")
         ?? .floatingCapsule
     }
-    set { UserDefaults.standard.set(newValue.rawValue, forKey: "macCandidateStyle") }
+    set { UserDefaults.standard.set(newValue.rawValue, forKey: MacPreferenceKey.candidateStyle) }
   }
   // For clients that don't expose text, retain only the class of the last literal key.
   private var lastWasAlphanumeric = false
@@ -1427,7 +1451,7 @@ final class CandidateWindow: NSPanel {
     } else if mode == .wubi86 {
       modeText = isWubiLookup ? "五笔反查" : "五笔"
     } else {
-      modeText = "全拼"
+      modeText = Self.prefs.pinyinScheme.displayName
     }
     panel.show(
       choices, start: index / 5 * 5, current: index, client: client,
@@ -1517,14 +1541,20 @@ final class CandidateWindow: NSPanel {
       // On the fifth key Rime can commit the previous word and start another.
       if mode == .wubi86 { code = raw.preedit }
     }
-    let state =
-      mode == .pinyin26
-      ? raw
-        .correctingPinyin(strength: Self.prefs.pinyinCorrectionStrength, touches: [])
-        .preferringSentenceFinalParticle(precedingContext: chineseContextForAI())
-        .mergingMixedEnglishForPinyin(enabled: Self.prefs.mixedEnglishInput)
-        .mergingBareAtEmailCandidates(beforeCursor: textBeforeCursor())
-      : raw
+    let state: CompositionState
+    if mode == .pinyin26 {
+      if Self.prefs.pinyinScheme.isDoublePinyin {
+        state = raw
+      } else {
+        state = raw
+          .correctingPinyin(strength: Self.prefs.pinyinCorrectionStrength, touches: [])
+          .preferringSentenceFinalParticle(precedingContext: chineseContextForAI())
+          .mergingMixedEnglishForPinyin(enabled: Self.prefs.mixedEnglishInput)
+          .mergingBareAtEmailCandidates(beforeCursor: textBeforeCursor())
+      }
+    } else {
+      state = raw
+    }
     let marked = state.preedit.isEmpty ? code : state.preedit
     preedit = marked
     input?.setMarkedText(
@@ -1835,15 +1865,11 @@ final class CandidateWindow: NSPanel {
           schema = Self.prefs.pinyinScheme.rimeSchemaID(correctionStrength: Self.prefs.pinyinCorrectionStrength)
         }
         guard Self.engine.selectSchema(schema) else { return false }
+        Self.engine.setOption("wubi_auto_commit", value: wubiAutoCommit)
+        Self.engine.setPrecedingContext(chineseContextForAI())
       }
       code += key
-      if mode == .wubi86, !isWubiLookup, code.utf8.count == 4, !wubiAutoCommit,
-        let pending = Self.engine.holdWubiCode(code)
-      {
-        update(pending)
-      } else {
-        update(Self.engine.processASCII(c.value))
-      }
+      update(Self.engine.processASCII(c.value))
       return true
     }
     let committing = !code.isEmpty

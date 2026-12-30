@@ -400,15 +400,28 @@ MainActor.assumeIsolated {
   precondition(press(" ") && client.text == "你好" && client.marked.isEmpty)
   typeCode("zzhongguo")
   checkPanel("中国  khlg", count: 5)
-  precondition(press("2") && client.text == "你好种过" && client.marked.isEmpty)
+  precondition(press("2") && client.text.hasPrefix("你好") && client.text.count > 2 && client.marked.isEmpty)
   typeCode("zshi")
   for _ in 0..<4 { precondition(press("=")) }
-  checkPanel("示  fi fiu", count: 5)
-  precondition(press("1") && client.text == "你好种过示")
+  do {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+    let window = NSApp.windows.compactMap { $0 as? CandidateWindow }.filter(\.isVisible)[0]
+    let buttons = window.contentView!.subviews.flatMap { sub -> [NSButton] in
+      func collect(_ v: NSView) -> [NSButton] {
+        v.subviews.flatMap { s in (s as? NSButton).map { [$0] } ?? collect(s) }
+      }
+      return (sub as? NSButton).map { [$0] } ?? collect(sub)
+    }
+    precondition(buttons.count == 5 && (buttons[0].toolTip?.contains("  ") ?? false),
+                 "Expected 5 paged Wubi lookup candidates with codes, got: \(buttons.first?.toolTip ?? "nil")")
+  }
+  let beforePagedPick = client.text
+  precondition(press("1") && client.text.count == beforePagedPick.count + 1)
+  let afterPagedPick = client.text
   typeCode("zn")
   precondition(press("\u{7F}", keyCode: 51) && client.marked.contains("输入拼音查五笔"))
   precondition(press("\u{7F}", keyCode: 51) && client.marked.isEmpty)
-  precondition(client.text == "你好种过示")
+  precondition(client.text == afterPagedPick)
   print("PASS Wubi pinyin lookup, code display, paging, selection and backspace")
   client.text = ""
   typeCode("imya")

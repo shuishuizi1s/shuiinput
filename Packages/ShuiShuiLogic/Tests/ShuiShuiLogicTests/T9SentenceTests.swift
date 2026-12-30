@@ -676,4 +676,85 @@ final class T9SentenceTests: XCTestCase {
             XCTAssertEqual(state.candidates.first?.index, 0)
         }
     }
+
+    func testSyncAfterRimePartialCommitPreservesLockedPinyinAfterChinesePrefix() {
+        let s1 = T9PinyinSession()
+        s1.syncAfterRimePartialCommit(remainingRimePreedit: "你好wo'64")
+        XCTAssertEqual(s1.lockedSegments, [T9LockedSegment(digits: "96", pinyin: "wo")])
+        XCTAssertEqual(s1.unlockedInput, "64")
+        XCTAssertEqual(s1.rimeQueryString(), "wo'64")
+
+        let s2 = T9PinyinSession()
+        s2.syncAfterRimePartialCommit(remainingRimePreedit: "你好 wo'6464")
+        XCTAssertEqual(s2.lockedSegments, [T9LockedSegment(digits: "96", pinyin: "wo")])
+        XCTAssertEqual(s2.unlockedInput, "6464")
+        XCTAssertEqual(s2.rimeQueryString(), "wo'6464")
+    }
+
+    func testPersonalFrequencyDebouncedAsyncSaveAndFlush() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("t9-freq-async-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let fileURL = tmpDir.appendingPathComponent("t9_personal_freq_v2.json")
+
+        let suite = "com.shuishui.tests.t9asyncsave.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = T9PersonalFrequencyStore(defaults: defaults, storageURL: fileURL, saveDebounceInterval: 2.0)
+        store.recordSelection(
+            digits: "942649346464",
+            text: "张伟明",
+            reading: "zhang wei ming",
+            wasCorrection: true
+        )
+        // Immediately available in memory before debounced disk flush.
+        XCTAssertEqual(store.learnedEntries(forDigits: "942649346464").first?.text, "张伟明")
+        XCTAssertGreaterThan(store.wordBonus(for: "张伟明"), 0)
+
+        // Flush synchronously to disk and verify a fresh instance loads it cleanly.
+        store.flushPendingSave()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+
+        let reloaded = T9PersonalFrequencyStore(defaults: defaults, storageURL: fileURL, saveDebounceInterval: 2.0)
+        XCTAssertEqual(reloaded.learnedEntries(forDigits: "942649346464").first?.text, "张伟明")
+    }
+
+    func testIncrementalWordGraphCacheMatchesColdDecodeAcrossTypingAndBackspace() {
+        // Simulate typing "ni chi fan le ma" progressively (4..12 digits) and backspacing back to 8 digits.
+        let fullDigits = T9PinyinSession.digits(for: "ni chi fan le ma") // 642443265362
+        let progressive = T9PinyinSession()
+        for ch in fullDigits.prefix(3) {
+            progressive.appendDigit(ch)
+        }
+        // Step forward 4 -> fullDigits.count (warming incremental wordGraph cache on every keystroke)
+        for ch in fullDigits.dropFirst(3) {
+            progressive.appendDigit(ch)
+            let digits = progressive.unlockedInput
+            if digits.count == fullDigits.count {
+                let native = Candidate(index: 0, text: "你迟到了那", comment: "ni chi dao le na")
+                let ranked = progressive.rankedCandidates([native])
+                XCTAssertEqual(ranked.first?.text, "你吃饭了吗")
+            } else {
+                // Trigger decode at intermediate lengths to populate the incremental wordGraph cache
+                let seg = progressive.displayPreedit()
+                let sylCount = seg.split(separator: " ").count
+                if sylCount >= 3 {
+                    let dummy = Candidate(index: 0, text: String(repeating: "你", count: sylCount), comment: seg)
+                    _ = progressive.rankedCandidates([dummy])
+                }
+            }
+        }
+        // Now backspace back to "ni chi fan" (64244326) and verify cached prefix decode matches cold decode.
+        while progressive.unlockedInput.count > 8 {
+            progressive.backspace()
+        }
+        let native8 = Candidate(index: 0, text: "你迟到了", comment: "ni chi fa n")
+        let cached8 = progressive.rankedCandidates([
+            Candidate(index: 0, text: "你吃反", comment: "ni chi fan")
+        ])
+        XCTAssertEqual(cached8.first?.text, "你吃饭", "Incremental cache after backspace got: \(cached8.map(\.text))")
+        _ = native8
+    }
 }

@@ -23,6 +23,8 @@ SCALE = 8
 # Minimum frequency thresholds in rime-ice base.dict.yaml to keep T9 vocabulary clean
 # and avoid low-frequency obscure compounds polluting high-ambiguity 9-key decoding.
 BASE_MIN_COUNT = {2: 1500, 3: 500, 4: 500, 5: 500}
+FULL_MIN_COUNT = {2: 100, 3: 50, 4: 30, 5: 50}
+FULL_TENCENT_MIN_COUNT = {2: 500, 3: 300, 4: 200, 5: 200}
 
 
 def rows(path):
@@ -76,18 +78,32 @@ def encode_t9_digits(pinyin_str, min_len=3):
     return (n << 57) | packed
 
 
-def build_weighted_phrases_and_lattice(ids):
+def build_weighted_phrases_and_lattice(ids, full=False):
     """Build sorted T9C2 phrase table AND sorted T9C3 word-lattice index (16 bytes/entry)."""
     best_count = {}
     best_pinyin = {}
-    for word, pinyin, count in dictionary(RIME / "cn_dicts/base.dict.yaml"):
-        length = len(word)
-        min_count = BASE_MIN_COUNT.get(length)
-        if min_count is None or count < min_count or not all(c in ids for c in word):
-            continue
-        if count > best_count.get(word, 0):
-            best_count[word] = count
-            best_pinyin[word] = pinyin
+    min_counts = FULL_MIN_COUNT if full else BASE_MIN_COUNT
+
+    dict_sources = [(RIME / "cn_dicts/base.dict.yaml", min_counts)]
+    if full:
+        for rel, thresholds in [
+            ("cn_dicts/ext.dict.yaml", FULL_MIN_COUNT),
+            ("cn_dicts/others.dict.yaml", FULL_MIN_COUNT),
+            ("cn_dicts/tencent.dict.yaml", FULL_TENCENT_MIN_COUNT),
+        ]:
+            path = RIME / rel
+            if path.exists():
+                dict_sources.append((path, thresholds))
+
+    for dict_path, thresholds in dict_sources:
+        for word, pinyin, count in dictionary(dict_path):
+            length = len(word)
+            min_count = thresholds.get(length)
+            if min_count is None or count < min_count or not all(c in ids for c in word):
+                continue
+            if count > best_count.get(word, 0):
+                best_count[word] = count
+                best_pinyin[word] = pinyin
     for word, pinyin, count in dictionary(RIME / "shuishui_pinyin.dict.yaml"):
         if 2 <= len(word) <= 5 and all(c in ids for c in word):
             effective = max(count, 12800)
@@ -97,14 +113,16 @@ def build_weighted_phrases_and_lattice(ids):
 
     entries = []
     lattice = []
+    min_lattice_tier = 1 if full else 3
+    max_per_digit_key = 24 if full else 18
     for word, count in best_count.items():
         tier = quantize_tier(count)
         key = 0
         for c in word:
             key = (key << 12) | ids[c]
         entries.append((key << 4) | tier)
-        # Include high-confidence 2..4 char words in the mmap'd word lattice.
-        if 2 <= len(word) <= 4 and tier >= 5:
+        # Include 2..4 char words in the mmap'd word lattice.
+        if 2 <= len(word) <= 4 and tier >= min_lattice_tier:
             digit_key = encode_t9_digits(best_pinyin[word])
             if digit_key is not None:
                 payload = (key << 16) | (len(word) << 8) | (tier & 0xFF)
@@ -113,14 +131,13 @@ def build_weighted_phrases_and_lattice(ids):
     entries.sort()
     # Sort by digit_key ASC, tier DESC so binary search finds highest-frequency words first.
     lattice.sort(key=lambda item: (item[0], -item[1], item[2]))
-    # Cap per digit_key at 10 entries to keep index compact while reducing high-collision drops.
     capped = []
     prev_key = None
     run = 0
     for digit_key, _, payload in lattice:
         if digit_key == prev_key:
             run += 1
-            if run > 10:
+            if run > max_per_digit_key:
                 continue
         else:
             prev_key = digit_key
@@ -155,7 +172,7 @@ def word_key(word, ids):
     return key
 
 
-def build_word_bigrams(ids, best_count, max_entries=260_000):
+def build_word_bigrams(ids, best_count, max_entries=1_100_000, full=False):
     """Extract high-confidence 1..4 char word-to-word bigrams from Rime .gram tries."""
     bgw = RIME_IOS / "zh-hans-t-essay-bgw.gram"
     wx = RIME / "wanxiang-lts-zh-hans.gram"
@@ -163,16 +180,21 @@ def build_word_bigrams(ids, best_count, max_entries=260_000):
         print("Skipping T9C5 word bigrams: extractor or .gram files not found.")
         return []
 
+    if full:
+        max_entries = max(max_entries, 2_500_000)
+
     vocab_words = []
-    # Include top 500 high-frequency single characters for 1-char <-> 2..4-char word transitions.
+    # Include top high-frequency single characters for 1-char <-> 2..4-char word transitions.
+    single_char_limit = 1202 if full else 802
     for ch, cid in ids.items():
-        if 3 <= cid <= 502:
+        if 3 <= cid <= single_char_limit:
             tier = 12 if cid <= 102 else (10 if cid <= 252 else 8)
             vocab_words.append((ch, tier))
+    min_bigram_tier = 2 if full else 3
     for word, count in best_count.items():
         if 2 <= len(word) <= 4:
             tier = quantize_tier(count)
-            if tier >= 5:
+            if tier >= min_bigram_tier:
                 vocab_words.append((word, tier))
 
     with tempfile.TemporaryDirectory(prefix="t9c4_") as tmp:
@@ -200,7 +222,10 @@ def build_word_bigrams(ids, best_count, max_entries=260_000):
         if proc.stderr:
             print(proc.stderr.strip())
 
-        raw_pairs = []
+        pairs_len4 = []
+        pairs_len5 = []
+        pairs_len6p = []
+        char_word_pairs = []
         for line in proc.stdout.splitlines():
             parts = line.split("\t")
             if len(parts) != 3:
@@ -211,24 +236,47 @@ def build_word_bigrams(ids, best_count, max_entries=260_000):
             if k1 is None or k2 is None:
                 continue
             sc = int(sc_str)
-            raw_pairs.append((sc, k1, k2))
+            if len(w1) >= 2 and len(w2) >= 2:
+                total_len = len(w1) + len(w2)
+                if total_len == 4:
+                    pairs_len4.append((sc, k1, k2))
+                elif total_len == 5:
+                    pairs_len5.append((sc, k1, k2))
+                else:
+                    pairs_len6p.append((sc, k1, k2))
+            else:
+                char_word_pairs.append((sc, k1, k2))
 
-    if not raw_pairs:
+    if not pairs_len4 and not pairs_len5 and not pairs_len6p and not char_word_pairs:
         return []
 
-    raw_pairs.sort(key=lambda item: item[0], reverse=True)
-    if len(raw_pairs) > max_entries:
-        raw_pairs = raw_pairs[:max_entries]
+    # Length-stratified budget so raw .gram length bias never lets 6..8-char phrases evict 2+2 or 2+3 collocations:
+    # 55% 2+2 (4-char), 23% 2+3/3+2 (5-char), 9% 6..8-char, 13% 1-char <-> word.
+    q4 = int(max_entries * 0.55)
+    q5 = int(max_entries * 0.23)
+    q6 = int(max_entries * 0.09)
+    qc = max_entries - q4 - q5 - q6
+    strata = [
+        (pairs_len4, q4),
+        (pairs_len5, q5),
+        (pairs_len6p, q6),
+        (char_word_pairs, qc),
+    ]
 
-    # Rank-based quantization into 4..31 so strongest collocations get higher bonus without outliers.
-    total = len(raw_pairs)
+    # Rank-based quantization into 4..31 independently per stratum so every length band keeps full dynamic range.
     dedup = {}
-    for rank, (_, k1, k2) in enumerate(raw_pairs):
-        ratio = 1.0 - (rank / max(total - 1, 1))
-        bonus = max(4, min(31, round(4 + 27 * (ratio ** 1.35))))
-        h58 = hash_word_pair_58(k1, k2)
-        if bonus > dedup.get(h58, 0):
-            dedup[h58] = bonus
+    for stratum, quota in strata:
+        if not stratum or quota <= 0:
+            continue
+        stratum.sort(key=lambda item: item[0], reverse=True)
+        selected = stratum[:quota]
+        total = len(selected)
+        for rank, (_, k1, k2) in enumerate(selected):
+            ratio = 1.0 - (rank / max(total - 1, 1))
+            bonus = max(4, min(31, round(4 + 27 * (ratio ** 1.35))))
+            h58 = hash_word_pair_58(k1, k2)
+            if bonus > dedup.get(h58, 0):
+                dedup[h58] = bonus
 
     packed = [((h58 << 6) | (bonus & 0x3F)) for h58, bonus in dedup.items()]
     packed.sort()
@@ -277,7 +325,7 @@ CURATED_ABBREVS = [
 ]
 
 
-def build_exact_abbrevs(ids, best_count, best_pinyin):
+def build_exact_abbrevs(ids, best_count, best_pinyin, full=False):
     """Build sorted T9C5 pure-initial abbreviation table (2..4 keys) using exact dictionary pinyin."""
     by_key_word = {}
     for word, initials, prio in CURATED_ABBREVS:
@@ -292,7 +340,10 @@ def build_exact_abbrevs(ids, best_count, best_pinyin):
         if not (2 <= n <= 4):
             continue
         tier = quantize_tier(count)
-        min_tier = 8 if n == 2 else (7 if n == 3 else 6)
+        if full:
+            min_tier = 6 if n == 2 else (5 if n == 3 else 4)
+        else:
+            min_tier = 8 if n == 2 else (7 if n == 3 else 6)
         if tier < min_tier:
             continue
         pinyin = best_pinyin.get(word, "")
@@ -316,10 +367,11 @@ def build_exact_abbrevs(ids, best_count, best_pinyin):
     capped = []
     prev_key = None
     run = 0
+    max_per_key = 12 if full else 6
     for dkey, _, payload in items:
         if dkey == prev_key:
             run += 1
-            if run > 6:
+            if run > max_per_key:
                 continue
         else:
             prev_key = dkey
@@ -328,10 +380,11 @@ def build_exact_abbrevs(ids, best_count, best_pinyin):
     return capped
 
 
-def write_t9c5(phrases, offsets, records, text_bytes, lattice, word_bigrams, abbrevs):
+def write_t9c5(phrases, offsets, records, text_bytes, lattice, word_bigrams, abbrevs, output_path=OUTPUT):
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     text_end = 32 + 8 * len(phrases) + 4097 * 4 + 4 * len(records) + len(text_bytes)
     pad = (-text_end) % 8
-    with OUTPUT.open("wb") as out:
+    with output_path.open("wb") as out:
         # 32-byte header (8-byte aligned): magic, phrases, records, text_len, lattice, word_bigrams, abbrevs, reserved.
         out.write(struct.pack(
             "<4sIIIIIII",
@@ -358,7 +411,7 @@ def write_t9c5(phrases, offsets, records, text_bytes, lattice, word_bigrams, abb
             out.write(struct.pack("<QQ", digit_key, payload))
 
 
-def upgrade_existing(existing_path):
+def upgrade_existing(existing_path, full=False, output_path=OUTPUT):
     """Preserve Cassotis character LM tables from an existing Mandarin.t9 and rebuild T9C5 phrases + lattice + word bigrams + abbrevs."""
     raw = existing_path.read_bytes()
     magic = raw[:4]
@@ -390,11 +443,12 @@ def upgrade_existing(existing_path):
         if len(fields) == 4:
             ids[fields[1]] = int(fields[0])
 
-    phrases, lattice, best_count, best_pinyin = build_weighted_phrases_and_lattice(ids)
-    word_bigrams = build_word_bigrams(ids, best_count)
-    abbrevs = build_exact_abbrevs(ids, best_count, best_pinyin)
-    write_t9c5(phrases, offsets, records, text_bytes, lattice, word_bigrams, abbrevs)
-    print(f"Upgraded to T9C5: {len(ids)} characters, {len(phrases)} weighted phrases, {len(lattice)} word-lattice edges, {len(word_bigrams)} word-bigrams, {len(abbrevs)} exact-pinyin abbrevs, {record_count} transitions, {OUTPUT.stat().st_size} bytes")
+    phrases, lattice, best_count, best_pinyin = build_weighted_phrases_and_lattice(ids, full=full)
+    word_bigrams = build_word_bigrams(ids, best_count, full=full)
+    abbrevs = build_exact_abbrevs(ids, best_count, best_pinyin, full=full)
+    write_t9c5(phrases, offsets, records, text_bytes, lattice, word_bigrams, abbrevs, output_path=output_path)
+    tag = "T9C5-FULL" if full else "T9C5"
+    print(f"Upgraded to {tag}: {len(ids)} characters, {len(phrases)} weighted phrases, {len(lattice)} word-lattice edges, {len(word_bigrams)} word-bigrams, {len(abbrevs)} exact-pinyin abbrevs, {record_count} transitions, {output_path.stat().st_size} bytes -> {output_path}")
 
 
 def compile_model(source):
@@ -459,7 +513,15 @@ def compile_model(source):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 3 and sys.argv[1] == "--upgrade-from":
-        upgrade_existing(Path(sys.argv[2]))
+    args = sys.argv[1:]
+    full_flag = "--full" in args
+    args = [a for a in args if a != "--full"]
+    output_path = OUTPUT
+    if "--output" in args:
+        idx = args.index("--output")
+        output_path = Path(args[idx + 1])
+        args = args[:idx] + args[idx + 2:]
+    if len(args) >= 2 and args[0] == "--upgrade-from":
+        upgrade_existing(Path(args[1]), full=full_flag, output_path=output_path)
     else:
-        compile_model(Path(sys.argv[1]))
+        compile_model(Path(args[0]))

@@ -77,6 +77,12 @@ public final class T9PersonalFrequencyStore {
 
     private let defaults: UserDefaults
     private let fileURL: URL?
+    private let saveQueue = DispatchQueue(label: "com.shuishui.t9PersonalFreq.save", qos: .utility)
+    private let ioStateLock = NSLock()
+    private var pendingSaveWorkItem: DispatchWorkItem?
+    private var pendingSaveGeneration: UInt64 = 0
+    private var hasPendingSave = false
+    private let saveDebounceInterval: TimeInterval
     private var cachedRawData: Data?
     private var cachedFileModDate: Date?
     private var store = StoredData(seq: 0, entries: [])
@@ -87,9 +93,11 @@ public final class T9PersonalFrequencyStore {
 
     public init(
         defaults: UserDefaults = ShuiShuiAppGroup.sharedDefaults(),
-        storageURL: URL? = nil
+        storageURL: URL? = nil,
+        saveDebounceInterval: TimeInterval = 0.4
     ) {
         self.defaults = defaults
+        self.saveDebounceInterval = max(0, saveDebounceInterval)
         if let storageURL {
             self.fileURL = storageURL
         } else if defaults === ShuiShuiAppGroup.sharedDefaults() {
@@ -99,10 +107,52 @@ public final class T9PersonalFrequencyStore {
         }
     }
 
+    deinit {
+        flushPendingSave()
+    }
+
     /// Monotonic revision number for cache invalidation in `T9SentenceDecoder`.
     public var version: Int {
         reloadIfNeeded()
         return store.seq
+    }
+
+    /// Lightweight immutable snapshot for one decode pass (reloads from disk at most once,
+    /// then serves O(1) in-memory lookups off the main thread with zero `stat()` syscalls).
+    public struct DecodeSnapshot: Sendable {
+        public let version: Int
+        public let wordScores: [String: Double]
+        public let charScores: [Character: Double]
+        public let learnedWordsByDigits: [String: [Entry]]
+
+        public var hasWordScores: Bool { !wordScores.isEmpty }
+        public var hasLearnedWordEdges: Bool { !learnedWordsByDigits.isEmpty }
+
+        public func wordBonus(for text: String) -> Int {
+            guard !wordScores.isEmpty, (2...5).contains(text.count),
+                  let score = wordScores[text], score > 0 else { return 0 }
+            return min(36, 10 + Int(score * 6.0))
+        }
+
+        public func charBonus(for char: Character) -> Int {
+            guard !charScores.isEmpty, let score = charScores[char], score > 0 else { return 0 }
+            return min(14, 2 + Int(score * 2.5))
+        }
+
+        public func learnedWordEdges(forDigits digits: String) -> [Entry] {
+            guard !learnedWordsByDigits.isEmpty, (3...19).contains(digits.count) else { return [] }
+            return learnedWordsByDigits[digits] ?? []
+        }
+    }
+
+    public func makeDecodeSnapshot() -> DecodeSnapshot {
+        reloadIfNeeded()
+        return DecodeSnapshot(
+            version: store.seq,
+            wordScores: wordScores,
+            charScores: charScores,
+            learnedWordsByDigits: learnedWordsByDigits
+        )
     }
 
     /// Records a committed T9 selection (1–16 chars, ideographic or mixed Chinese/ASCII) along with
@@ -156,7 +206,7 @@ public final class T9PersonalFrequencyStore {
             store.entries = Array(store.entries.prefix(Self.maxEntries))
         }
         rebuildIndexes(now: now)
-        save()
+        scheduleSave()
     }
 
     /// Returns learned entries matching the exact digit sequence, sorted by decayed score then recency.
@@ -245,12 +295,19 @@ public final class T9PersonalFrequencyStore {
     }
 
     public func clearAll() {
+        ioStateLock.lock()
+        pendingSaveWorkItem?.cancel()
+        pendingSaveWorkItem = nil
+        pendingSaveGeneration &+= 1
+        hasPendingSave = false
+        cachedRawData = nil
+        cachedFileModDate = nil
+        ioStateLock.unlock()
+
         defaults.removeObject(forKey: Key.legacyEntries)
         if let fileURL {
             try? FileManager.default.removeItem(at: fileURL)
         }
-        cachedRawData = nil
-        cachedFileModDate = nil
         store = StoredData(seq: 0, entries: [])
         byDigits = [:]
         learnedWordsByDigits = [:]
@@ -258,33 +315,64 @@ public final class T9PersonalFrequencyStore {
         charScores = [:]
     }
 
+    /// Synchronously flushes any debounced pending write to disk (safe to call on keyboard hide / memory warning).
+    public func flushPendingSave() {
+        ioStateLock.lock()
+        let work = pendingSaveWorkItem
+        pendingSaveWorkItem = nil
+        let needsSave = hasPendingSave
+        let generation = pendingSaveGeneration
+        ioStateLock.unlock()
+
+        work?.cancel()
+        guard needsSave else { return }
+        let snapshot = store
+        saveQueue.sync {
+            self.writeSnapshotToDisk(snapshot, generation: generation)
+        }
+    }
+
     private func reloadIfNeeded() {
+        ioStateLock.lock()
+        let pending = hasPendingSave
+        let lastModDate = cachedFileModDate
+        let lastRawData = cachedRawData
+        ioStateLock.unlock()
+        if pending {
+            // In-memory state is strictly newer than what is currently on disk.
+            return
+        }
+
         if let fileURL {
             let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
             let modDate = attrs?[.modificationDate] as? Date
-            if let modDate, modDate == cachedFileModDate {
+            if let modDate, modDate == lastModDate {
                 return
             }
             if let raw = try? Data(contentsOf: fileURL),
                let decoded = try? JSONDecoder().decode(StoredData.self, from: raw) {
+                ioStateLock.lock()
                 cachedFileModDate = modDate
                 cachedRawData = raw
+                ioStateLock.unlock()
                 store = decoded
                 rebuildIndexes()
                 return
             }
             // One-time migration from legacy UserDefaults if file doesn't exist yet.
-            if cachedFileModDate == nil,
+            if lastModDate == nil,
                let legacy = defaults.data(forKey: Key.legacyEntries),
                let decoded = try? JSONDecoder().decode(StoredData.self, from: legacy) {
                 store = decoded
                 rebuildIndexes()
-                save()
+                scheduleSave()
                 return
             }
-            if cachedFileModDate != nil {
+            if lastModDate != nil {
+                ioStateLock.lock()
                 cachedFileModDate = nil
                 cachedRawData = nil
+                ioStateLock.unlock()
                 store = StoredData(seq: 0, entries: [])
                 byDigits = [:]
                 learnedWordsByDigits = [:]
@@ -295,8 +383,10 @@ public final class T9PersonalFrequencyStore {
         }
 
         let raw = defaults.data(forKey: Key.legacyEntries)
-        if raw == cachedRawData { return }
+        if raw == lastRawData { return }
+        ioStateLock.lock()
         cachedRawData = raw
+        ioStateLock.unlock()
         guard let raw, let decoded = try? JSONDecoder().decode(StoredData.self, from: raw) else {
             store = StoredData(seq: 0, entries: [])
             byDigits = [:]
@@ -350,19 +440,70 @@ public final class T9PersonalFrequencyStore {
         charScores = chars
     }
 
-    private func save() {
-        guard let encoded = try? JSONEncoder().encode(store) else { return }
-        cachedRawData = encoded
+    private func scheduleSave() {
+        let snapshot = store
+        ioStateLock.lock()
+        pendingSaveWorkItem?.cancel()
+        pendingSaveGeneration &+= 1
+        let generation = pendingSaveGeneration
+        hasPendingSave = true
+        if saveDebounceInterval <= 0 {
+            pendingSaveWorkItem = nil
+            ioStateLock.unlock()
+            saveQueue.sync {
+                self.writeSnapshotToDisk(snapshot, generation: generation)
+            }
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            self?.writeSnapshotToDisk(snapshot, generation: generation)
+        }
+        pendingSaveWorkItem = work
+        ioStateLock.unlock()
+        saveQueue.asyncAfter(deadline: .now() + saveDebounceInterval, execute: work)
+    }
+
+    private func writeSnapshotToDisk(_ snapshot: StoredData, generation: UInt64) {
+        ioStateLock.lock()
+        let isLatestBeforeEncode = (generation == pendingSaveGeneration)
+        ioStateLock.unlock()
+        guard isLatestBeforeEncode else { return }
+
+        guard let encoded = try? JSONEncoder().encode(snapshot) else {
+            ioStateLock.lock()
+            if generation == pendingSaveGeneration {
+                hasPendingSave = false
+                pendingSaveWorkItem = nil
+            }
+            ioStateLock.unlock()
+            return
+        }
+
+        var writtenModDate: Date?
+        var wroteToFile = false
         if let fileURL {
             do {
                 try encoded.write(to: fileURL, options: .atomic)
                 let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
-                cachedFileModDate = attrs?[.modificationDate] as? Date
-                return
+                writtenModDate = attrs?[.modificationDate] as? Date
+                wroteToFile = true
             } catch {
                 // Fall back to UserDefaults if container write fails.
             }
         }
-        defaults.set(encoded, forKey: Key.legacyEntries)
+        if !wroteToFile {
+            defaults.set(encoded, forKey: Key.legacyEntries)
+        }
+
+        ioStateLock.lock()
+        if generation == pendingSaveGeneration {
+            cachedRawData = encoded
+            if wroteToFile {
+                cachedFileModDate = writtenModDate
+            }
+            hasPendingSave = false
+            pendingSaveWorkItem = nil
+        }
+        ioStateLock.unlock()
     }
 }

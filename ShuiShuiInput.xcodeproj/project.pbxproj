@@ -7,18 +7,16 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		02C4DE1C2BFA5531C8D06FE3 /* ShuiShuiRimeEngine in Frameworks */ = {isa = PBXBuildFile; productRef = B55A3EA698024F538DAC90A2 /* ShuiShuiRimeEngine */; };
 		0EB361DD497C57934D2B85DC /* ShuiShuiLogic in Frameworks */ = {isa = PBXBuildFile; productRef = 81CA1F150E5EC319A1EC5BEF /* ShuiShuiLogic */; };
 		2117F36BCE13944130FFF94C /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 047536EB1C68944A18D7EBEE /* SettingsView.swift */; };
 		12FAE79202B24882872FE718 /* PairingScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ABDE288602A4A65834635D1 /* PairingScanner.swift */; };
+		7A1B2C3D4E5F60718293A4B5 /* OfflineLexiconPackManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1B2C3D4E5F60718293A4B6 /* OfflineLexiconPackManager.swift */; };
 		22F65AA1F4C87149DBDDBA00 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD69F726934A4C781EF3B4E2 /* KeyboardViewController.swift */; };
 		453FEEF487545C0C4F948CE5 /* ShuiShuiInputApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E0992B86E05851E68B809F0 /* ShuiShuiInputApp.swift */; };
 		6BFF39293031AD724AC3234A /* ShuiShuiKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 13E073E5F8685B1BC8066191 /* ShuiShuiKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		9788771FDE0B36848F8AC443 /* RimeDataIOS in Resources */ = {isa = PBXBuildFile; fileRef = C2C10F8D07CE7F028A3F866B /* RimeDataIOS */; };
 		583388F32634BA54C690E06A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CC37CAA6343FD5353CFC8556 /* Assets.xcassets */; };
 		C0C20A9B2CB7A5EBE90309C2 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E69328ACA392FB83404A3D37 /* ContentView.swift */; };
 		DC0C8C9107982F44F3EDB597 /* ShuiShuiKeyboardUI in Frameworks */ = {isa = PBXBuildFile; productRef = 291963E23C03137FA569798F /* ShuiShuiKeyboardUI */; };
-		FB8F5574D40C77AE6C93E4B5 /* ShuiShuiRimeEngine in Frameworks */ = {isa = PBXBuildFile; productRef = 3731C460D08250476E0EBB72 /* ShuiShuiRimeEngine */; };
 		FC259D6C015B380C9C9DDFAD /* ShuiShuiLogic in Frameworks */ = {isa = PBXBuildFile; productRef = A60CB038FFB46EB48C55BEA9 /* ShuiShuiLogic */; };
 /* End PBXBuildFile section */
 
@@ -49,6 +47,7 @@
 /* Begin PBXFileReference section */
 		047536EB1C68944A18D7EBEE /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		5ABDE288602A4A65834635D1 /* PairingScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingScanner.swift; sourceTree = "<group>"; };
+		7A1B2C3D4E5F60718293A4B6 /* OfflineLexiconPackManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineLexiconPackManager.swift; sourceTree = "<group>"; };
 		CC37CAA6343FD5353CFC8556 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		0C5BEF395F4E714C3CC02396 /* ShuiShuiInputApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ShuiShuiInputApp.entitlements; sourceTree = "<group>"; };
 		13E073E5F8685B1BC8066191 /* ShuiShuiKeyboard.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShuiShuiKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -56,7 +55,6 @@
 		4CB972E251C3552E70F447B3 /* ShuiShuiInputApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ShuiShuiInputApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		884DA3EC467CFFC8F20D15EF /* ShuiShuiKeyboard.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ShuiShuiKeyboard.entitlements; sourceTree = "<group>"; };
 		9E0992B86E05851E68B809F0 /* ShuiShuiInputApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShuiShuiInputApp.swift; sourceTree = "<group>"; };
-		C2C10F8D07CE7F028A3F866B /* RimeDataIOS */ = {isa = PBXFileReference; lastKnownFileType = folder; path = RimeDataIOS; sourceTree = "<group>"; };
 		CD69F726934A4C781EF3B4E2 /* KeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardViewController.swift; sourceTree = "<group>"; };
 		D5644300FBDFDAC4364127BA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		E69328ACA392FB83404A3D37 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
@@ -68,7 +66,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				FC259D6C015B380C9C9DDFAD /* ShuiShuiLogic in Frameworks */,
-				FB8F5574D40C77AE6C93E4B5 /* ShuiShuiRimeEngine in Frameworks */,
 				DC0C8C9107982F44F3EDB597 /* ShuiShuiKeyboardUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -78,7 +75,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				0EB361DD497C57934D2B85DC /* ShuiShuiLogic in Frameworks */,
-				02C4DE1C2BFA5531C8D06FE3 /* ShuiShuiRimeEngine in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -92,6 +88,7 @@
 				E69328ACA392FB83404A3D37 /* ContentView.swift */,
 				047536EB1C68944A18D7EBEE /* SettingsView.swift */,
 				5ABDE288602A4A65834635D1 /* PairingScanner.swift */,
+				7A1B2C3D4E5F60718293A4B6 /* OfflineLexiconPackManager.swift */,
 				CC37CAA6343FD5353CFC8556 /* Assets.xcassets */,
 				D5644300FBDFDAC4364127BA /* Info.plist */,
 				0C5BEF395F4E714C3CC02396 /* ShuiShuiInputApp.entitlements */,
@@ -112,7 +109,6 @@
 		6B0D97FCCC2933BFE90D410F /* Resources */ = {
 			isa = PBXGroup;
 			children = (
-				C2C10F8D07CE7F028A3F866B /* RimeDataIOS */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -154,7 +150,6 @@
 			name = ShuiShuiKeyboard;
 			packageProductDependencies = (
 				A60CB038FFB46EB48C55BEA9 /* ShuiShuiLogic */,
-				3731C460D08250476E0EBB72 /* ShuiShuiRimeEngine */,
 				291963E23C03137FA569798F /* ShuiShuiKeyboardUI */,
 			);
 			productName = ShuiShuiKeyboard;
@@ -178,7 +173,6 @@
 			name = ShuiShuiInputApp;
 			packageProductDependencies = (
 				81CA1F150E5EC319A1EC5BEF /* ShuiShuiLogic */,
-				B55A3EA698024F538DAC90A2 /* ShuiShuiRimeEngine */,
 			);
 			productName = ShuiShuiInputApp;
 			productReference = 4CB972E251C3552E70F447B3 /* ShuiShuiInputApp.app */;
@@ -224,7 +218,6 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				9788771FDE0B36848F8AC443 /* RimeDataIOS in Resources */,
 				583388F32634BA54C690E06A /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -247,6 +240,7 @@
 				C0C20A9B2CB7A5EBE90309C2 /* ContentView.swift in Sources */,
 				2117F36BCE13944130FFF94C /* SettingsView.swift in Sources */,
 				12FAE79202B24882872FE718 /* PairingScanner.swift in Sources */,
+				7A1B2C3D4E5F60718293A4B5 /* OfflineLexiconPackManager.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -445,11 +439,6 @@
 			package = 3B3B8D053F93E9C12197D82C /* XCLocalSwiftPackageReference "Packages/ShuiShuiKit" */;
 			productName = ShuiShuiKeyboardUI;
 		};
-		3731C460D08250476E0EBB72 /* ShuiShuiRimeEngine */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 3B3B8D053F93E9C12197D82C /* XCLocalSwiftPackageReference "Packages/ShuiShuiKit" */;
-			productName = ShuiShuiRimeEngine;
-		};
 		81CA1F150E5EC319A1EC5BEF /* ShuiShuiLogic */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 94B91469A323210C6C95F738 /* XCLocalSwiftPackageReference "Packages/ShuiShuiLogic" */;
@@ -459,11 +448,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 94B91469A323210C6C95F738 /* XCLocalSwiftPackageReference "Packages/ShuiShuiLogic" */;
 			productName = ShuiShuiLogic;
-		};
-		B55A3EA698024F538DAC90A2 /* ShuiShuiRimeEngine */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 3B3B8D053F93E9C12197D82C /* XCLocalSwiftPackageReference "Packages/ShuiShuiKit" */;
-			productName = ShuiShuiRimeEngine;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

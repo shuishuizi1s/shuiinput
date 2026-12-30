@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from generate_predictions import CHAT, ROOT
 
-OUT = ROOT / "Packages/ShuiShuiKit/Sources/ShuiShuiKeyboardUI/LanguageModel"
+OUT = ROOT / "Mac/Input"
 CONTEXT = 6
 SIZE = 2560
 WIDTH = 80

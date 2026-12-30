@@ -5,6 +5,7 @@ import ShuiShuiLogic
 
 struct SettingsView: View {
     @ObservedObject var vm: AppViewModel
+    @StateObject private var lexiconManager = OfflineLexiconPackManager()
     @State private var showResetConfirm = false
     @State private var confirmCloud = false
     @State private var confirmPredictions = false
@@ -47,14 +48,13 @@ struct SettingsView: View {
     private var inputModeSection: some View {
         Section {
             Picker("中文候选", selection: Binding(
-                get: { vm.candidateMode },
+                get: { vm.candidateMode == .onDevice ? .local : vm.candidateMode },
                 set: { mode in
                     if mode == .online { confirmCloud = true }
                     else { vm.candidateMode = mode }
                 }
             )) {
                 Text("本地").tag(CandidateMode.local)
-                Text("端侧 AI").tag(CandidateMode.onDevice)
                 Text("联网拼音").tag(CandidateMode.online)
             }
             .alert("开启联网拼音候选？", isPresented: $confirmCloud) {
@@ -64,7 +64,7 @@ struct SettingsView: View {
                 Text("全拼和九宫格会在输入停顿时将未上屏的拼音发送给百度，可能包含姓名等敏感信息。输入私密内容前请切回本地模式。")
             }
             Picker("选词后联想", selection: Binding(
-                get: { predictions },
+                get: { predictions == .onDevice ? .local : predictions },
                 set: { mode in
                     if mode == .online { confirmPredictions = true }
                     else { predictions = mode }
@@ -72,7 +72,6 @@ struct SettingsView: View {
             )) {
                 Text("关闭").tag(PredictionMode.off)
                 Text("本地").tag(PredictionMode.local)
-                Text("端侧 AI").tag(PredictionMode.onDevice)
                 Text("联网").tag(PredictionMode.online)
             }
             .alert("开启联网联想？", isPresented: $confirmPredictions) {
@@ -85,7 +84,6 @@ struct SettingsView: View {
         } header: {
             Text("输入模式")
         } footer: {
-            Text("端侧 AI 在设备上根据最近六个汉字调整候选顺序、预测下一个字词。内存紧张时自动使用本地词库。")
             if vm.candidateMode == .online || predictions == .online {
                 Text("联网拼音向百度发送当前拼音，联网联想向百度发送刚选中的中文词。请在系统键盘设置中允许完全访问。未授权或断网时使用本地词库。")
             } else {
@@ -188,6 +186,7 @@ struct SettingsView: View {
 
     private var correctionSection: some View {
         Section {
+            Toggle("九宫格热区与纠错", isOn: $vm.enableT9TouchCorrection)
             Picker("全拼自动纠错", selection: $vm.pinyinCorrectionStrength) {
                 ForEach(CorrectionStrength.allCases, id: \.self) { level in
                     Text(level.title).tag(level)
@@ -222,6 +221,17 @@ struct SettingsView: View {
 
     private var localDataSection: some View {
         Section("本地数据") {
+            NavigationLink {
+                OfflineLexiconManagerView(manager: lexiconManager)
+            } label: {
+                HStack {
+                    Text("离线词库")
+                    Spacer()
+                    Text(lexiconSummaryLabel)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
             NavigationLink("剪贴板与设备同步") { HistoryView { PairingScanner() } }
             NavigationLink {
                 PinnedCandidatesManagerView(vm: vm)
@@ -255,6 +265,166 @@ struct SettingsView: View {
             .disabled(vm.dictionaryStatus == .preparing)
         }
     }
+
+    private var lexiconSummaryLabel: String {
+        switch lexiconManager.status {
+        case .fetchingManifest:
+            return "连接中…"
+        case .downloading(let progress, _, _):
+            return "\(Int((progress * 100).rounded()))%"
+        case .extracting(let progress):
+            return "解压 \(Int((progress * 100).rounded()))%"
+        case .idle, .failed:
+            return lexiconManager.activeTier == .full ? "完整" : "精简"
+        }
+    }
+}
+
+private struct OfflineLexiconManagerView: View {
+    @ObservedObject var manager: OfflineLexiconPackManager
+    @State private var showDeleteConfirm = false
+
+    private var installedMBText: String {
+        let mb = max(1, Int((Double(manager.installedBytes) / (1024 * 1024)).rounded()))
+        return "\(mb) MB"
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Button {
+                    manager.selectTier(.lite)
+                } label: {
+                    HStack {
+                        Text("精简词库")
+                            .foregroundStyle(.primary)
+                        Text("内置 · 9 MB")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if manager.activeTier == .lite {
+                            Image(systemName: "checkmark")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(.tint)
+                        }
+                    }
+                }
+                .disabled(manager.isBusy)
+
+                Button {
+                    manager.selectTier(.full)
+                } label: {
+                    HStack {
+                        Text("完整词库")
+                            .foregroundStyle(.primary)
+                        Text(manager.isFullPackInstalled ? "已下载 · \(installedMBText)" : "约 18 MB 下载")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Spacer()
+                        if manager.activeTier == .full {
+                            Image(systemName: "checkmark")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(.tint)
+                        }
+                    }
+                }
+                .disabled(manager.isBusy)
+            }
+
+            Section {
+                switch manager.status {
+                case .idle:
+                    if manager.isFullPackInstalled {
+                        Button(role: .destructive) {
+                            showDeleteConfirm = true
+                        } label: {
+                            Text("删除完整词库（释放 \(installedMBText)）")
+                                .frame(maxWidth: .infinity)
+                        }
+                    } else {
+                        Button {
+                            manager.startDownload()
+                        } label: {
+                            Text("下载完整词库")
+                                .fontWeight(.medium)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+
+                case .fetchingManifest:
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("正在获取词库清单…")
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("取消下载", role: .cancel) {
+                        manager.cancelDownload()
+                    }
+                    .frame(maxWidth: .infinity)
+
+                case .downloading(let progress, let written, let total):
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("正在下载…")
+                            Spacer()
+                            Text("\(formatMB(written)) / \(formatMB(total))")
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        ProgressView(value: progress)
+                    }
+                    .padding(.vertical, 2)
+                    Button("取消下载", role: .cancel) {
+                        manager.cancelDownload()
+                    }
+                    .frame(maxWidth: .infinity)
+
+                case .extracting(let progress):
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("正在解压并校验…")
+                            Spacer()
+                            Text("\(Int((progress * 100).rounded()))%")
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        ProgressView(value: progress)
+                    }
+                    .padding(.vertical, 2)
+
+                case .failed(let message):
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                    Button {
+                        manager.startDownload()
+                    } label: {
+                        Text("重试下载")
+                            .fontWeight(.medium)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+            }
+        }
+        .navigationTitle("离线词库")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            manager.refreshState()
+        }
+        .alert("删除完整词库？", isPresented: $showDeleteConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) {
+                manager.deleteFullPack()
+            }
+        } message: {
+            Text("将释放 \(installedMBText) 空间并切回内置精简词库。")
+        }
+    }
+
+    private func formatMB(_ bytes: Int64) -> String {
+        String(format: "%.1f MB", Double(max(0, bytes)) / (1024 * 1024))
+    }
 }
 
 private struct PreferencesAutoSaveModifier: ViewModifier {
@@ -275,6 +445,7 @@ private struct PreferencesAutoSaveModifier: ViewModifier {
             .onChange(of: vm.traditionalChinese) { _, _ in vm.savePreferences() }
             .onChange(of: vm.pinyinCorrectionStrength) { _, _ in vm.savePreferences() }
             .onChange(of: vm.englishCorrectionStrength) { _, _ in vm.savePreferences() }
+            .onChange(of: vm.enableT9TouchCorrection) { _, _ in vm.savePreferences() }
             .onChange(of: vm.doubleSpacePeriod) { _, _ in vm.savePreferences() }
             .onChange(of: vm.mixedEnglishInput) { _, _ in vm.savePreferences() }
             .onChange(of: vm.keyboardHeight) { _, _ in vm.savePreferences() }
@@ -525,14 +696,10 @@ struct PrivacyView: View {
                     Text("默认关闭自动收录。关闭后，仍可在剪贴板面板手动收录到本机。")
                 }
 
-                Section("端侧 AI") {
-                    Text("Core ML 模型随键盘安装。中文候选只在本机使用光标前最多两个汉字，选词后联想根据刚选中的词预测。模型不保存上下文，也不会用输入记录继续训练。两项设置互相独立。")
-                }
-
                 Section("可选联网功能") {
                     Text("联网拼音候选仅发送当前全拼或九宫格推算的拼音。联网联想会将刚选中的中文词（1 至 8 字，含点选的联想词）发送给百度搜索建议，用于补全后续文字。")
                     Text("两项均需单独开启并允许完全访问。请求通过 HTTPS 传输，百度可收到查询内容和 IP 地址。请求不附带周围文档内容、剪贴板、短语库或用户词库。")
-                    Text("如需完全离线，请关闭剪贴板同步，并将中文候选和选词后联想都设为本地或端侧 AI，也可以关闭联想。")
+                    Text("如需完全离线，请关闭剪贴板同步，并将中文候选和选词后联想都设为本地，也可以关闭联想。")
                 }
 
                 Section {

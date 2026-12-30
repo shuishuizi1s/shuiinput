@@ -41,6 +41,10 @@ public struct T9PreeditSegment: Equatable, Hashable, Sendable {
 
 /// Pure-Swift T9 pinyin segmentation, syllable locking, auto-advancing, and smooth backspace engine.
 public final class T9PinyinSession {
+    /// Hard cap on total T9 digits in a single uncommitted composition (~16–20 Chinese characters).
+    /// Prevents unbounded Rime & decoder work during continuous rapid mashing.
+    public static let maxDigitCount = 48
+
     public private(set) var lockedSegments: [T9LockedSegment] = []
     public private(set) var unlockedInput: String = ""
     public private(set) var unlockedTouches: [LetterTouch?] = []
@@ -50,8 +54,26 @@ public final class T9PinyinSession {
 
     public init() {}
 
+    /// Creates an independent snapshot copy safe to pass to a background decode queue.
+    public func makeSnapshotCopy() -> T9PinyinSession {
+        let copy = T9PinyinSession()
+        copy.lockedSegments = lockedSegments
+        copy.unlockedInput = unlockedInput
+        copy.unlockedTouches = unlockedTouches
+        copy.editingSegmentIndex = editingSegmentIndex
+        copy.lockedTrailingSeparators = lockedTrailingSeparators
+        copy.cachedPreeditSegments = cachedPreeditSegments
+        return copy
+    }
+
     public var isEmpty: Bool {
         lockedSegments.isEmpty && unlockedInput.isEmpty
+    }
+
+    public var digitCount: Int {
+        let locked = lockedSegments.reduce(0) { $0 + $1.digits.count }
+        let unlocked = unlockedInput.reduce(0) { $0 + (("2"..."9").contains($1) ? 1 : 0) }
+        return locked + unlocked
     }
 
     /// All typed T9 digits (`2-9`) across both locked segments and unlocked input.
@@ -70,11 +92,14 @@ public final class T9PinyinSession {
         cachedPreeditSegments.removeAll()
     }
 
-    public func appendDigit(_ digit: Character, touch: LetterTouch? = nil) {
-        guard ("2"..."9").contains(digit) else { return }
+    @discardableResult
+    public func appendDigit(_ digit: Character, touch: LetterTouch? = nil) -> Bool {
+        guard ("2"..."9").contains(digit) else { return false }
+        guard digitCount < Self.maxDigitCount else { return false }
         editingSegmentIndex = nil
         unlockedInput.append(digit)
         unlockedTouches.append(touch)
+        return true
     }
 
     public func appendSegmentSeparator() {
@@ -490,7 +515,10 @@ public final class T9PinyinSession {
     /// Re-synchronizes session after Rime commits a partial candidate and leaves a remaining preedit.
     public func syncAfterRimePartialCommit(remainingRimePreedit: String) {
         editingSegmentIndex = nil
-        let cleaned = remainingRimePreedit
+        // Strip already-selected leading ideographic prefix (e.g. "你好 wo'64" or "你好wo'64")
+        // so locked lowercase pinyin immediately following committed Chinese is preserved.
+        let asciiTail = String(remainingRimePreedit.drop(while: { !$0.isASCII }))
+        let cleaned = asciiTail
             .replacingOccurrences(of: " ", with: "")
             .trimmingCharacters(in: CharacterSet(charactersIn: "'"))
         if cleaned.isEmpty {

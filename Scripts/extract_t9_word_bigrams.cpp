@@ -226,7 +226,7 @@ int main(int argc, char** argv) {
 
     size_t emitted = 0;
     for (const auto& [prefix, ptier] : words) {
-        if (ptier < 5) continue;
+        if (ptier < 3) continue;
         int pchars = utf8_char_count(prefix);
         // Skip 1-char -> 1-char (already covered by dense char-level bigram/trigram table).
         int min_next_chars = (pchars == 1) ? 2 : 1;
@@ -257,8 +257,13 @@ int main(int argc, char** argv) {
                 dfs_suffix(wx.arr, wx.da_size, pos, buf, 8, min_next_chars, vocab, hits);
                 for (const auto& h : hits) {
                     if (h.word == prefix) continue;
-                    // Normalize wanxiang length bias slightly so 1..4 char words stay comparable.
-                    double s = double(h.val) - (h.chars - 2) * 28000.0;
+                    // Wanxiang .gram assigns a constant sentinel (223327) to generic 5-char fallbacks;
+                    // downweight it so genuine 5-char collocations (e.g. 信用卡->账单 177748, 高速->服务区 184141) win.
+                    int total_chars = pchars + h.chars;
+                    double raw_val = (total_chars >= 5 && h.val == 223327U) ? 140000.0 : double(h.val);
+                    double len_adj = (total_chars > 4) ? (total_chars - 4) * 10000.0 : 0.0;
+                    if (h.chars == 1) len_adj += 22000.0;
+                    double s = raw_val - len_adj;
                     auto it = best_score.find(h.word);
                     if (it == best_score.end()) {
                         best_score[h.word] = s * 0.85;
@@ -271,30 +276,42 @@ int main(int argc, char** argv) {
         }
         if (best_score.empty()) continue;
 
-        // Apply gentle PMI-style unigram normalization so strong semantic collocations
-        // (e.g. 信用卡->账单, 视频->剪辑, 暴雨->预警) are not drowned out by generic words.
-        std::vector<std::pair<std::string, double>> ranked;
-        ranked.reserve(best_score.size());
+        // Separate 1-char vs multi-char suffixes so functional 1-char transitions never crowd out
+        // real 2..4 char semantic collocations inside a prefix's quota.
+        std::vector<std::pair<std::string, double>> ranked_multi;
+        std::vector<std::pair<std::string, double>> ranked_single;
+        ranked_multi.reserve(best_score.size());
         for (const auto& [next_w, raw_sc] : best_score) {
             auto vit = vocab.find(next_w);
             int ntier = (vit != vocab.end()) ? vit->second : 6;
             int nchars = utf8_char_count(next_w);
-            double unigram_penalty = (nchars == 1) ? (ntier * 4500.0) : (ntier * 2800.0);
-            double pmi_sc = raw_sc - unigram_penalty;
+            // Skip ultra-low-tier 2-char fragments (e.g. 室很, 上做, 后我) that crowd out real words.
+            if (nchars == 2 && ntier < 5) continue;
+            double unigram_penalty = (nchars == 1) ? (ntier * 4500.0) : (ntier * 800.0);
+            double prefix_boost = (pchars >= 2) ? (ptier * 1200.0) : 0.0;
+            double pmi_sc = raw_sc - unigram_penalty + prefix_boost;
             if (pmi_sc > 0.0) {
-                ranked.emplace_back(next_w, pmi_sc);
+                if (nchars == 1) {
+                    ranked_single.emplace_back(next_w, pmi_sc);
+                } else {
+                    ranked_multi.emplace_back(next_w, pmi_sc);
+                }
             }
         }
-        if (ranked.empty()) continue;
-        std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
-            return a.second > b.second;
-        });
+        auto cmp = [](const auto& a, const auto& b) { return a.second > b.second; };
+        std::sort(ranked_multi.begin(), ranked_multi.end(), cmp);
+        std::sort(ranked_single.begin(), ranked_single.end(), cmp);
 
-        // Adaptive per-prefix quota: high-frequency prefixes get more continuations.
-        size_t max_keep = (pchars == 1 || ptier >= 10) ? 24 : (ptier >= 7 ? 16 : 10);
-        size_t limit = std::min<size_t>(max_keep, ranked.size());
-        for (size_t i = 0; i < limit; ++i) {
-            const auto& [next_w, sc] = ranked[i];
+        // Generous per-prefix quota for high-frequency words (e.g. 会议, 达成, 行业, 优化, 信用卡).
+        size_t max_multi = (pchars == 1) ? 48 : (ptier >= 10 ? 96 : (ptier >= 8 ? 48 : (ptier >= 6 ? 24 : 12)));
+        size_t max_single = (ptier >= 9) ? 16 : 8;
+        for (size_t i = 0; i < std::min(max_multi, ranked_multi.size()); ++i) {
+            const auto& [next_w, sc] = ranked_multi[i];
+            std::cout << prefix << '\t' << next_w << '\t' << (long long)std::llround(sc) << '\n';
+            ++emitted;
+        }
+        for (size_t i = 0; i < std::min(max_single, ranked_single.size()); ++i) {
+            const auto& [next_w, sc] = ranked_single[i];
             std::cout << prefix << '\t' << next_w << '\t' << (long long)std::llround(sc) << '\n';
             ++emitted;
         }

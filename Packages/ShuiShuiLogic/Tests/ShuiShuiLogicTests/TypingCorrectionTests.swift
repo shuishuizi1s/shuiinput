@@ -180,4 +180,27 @@ final class TypingCorrectionTests: XCTestCase {
         XCTAssertEqual(PreferencesStore(defaults: defaults).pinyinCorrectionStrength, .enhanced)
         XCTAssertEqual(preferences.englishCorrectionStrength, .standard)
     }
+
+    func testT9TouchCorrectionPreferenceDefaultsOffAndGatesStrength() {
+        let name = UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = PreferencesStore(defaults: defaults)
+
+        XCTAssertFalse(preferences.enableT9TouchCorrection)
+        XCTAssertEqual(preferences.effectiveT9CorrectionStrength, .off)
+
+        preferences.enableT9TouchCorrection = true
+        XCTAssertTrue(PreferencesStore(defaults: defaults).enableT9TouchCorrection)
+        XCTAssertEqual(preferences.effectiveT9CorrectionStrength, .standard)
+
+        preferences.pinyinCorrectionStrength = .enhanced
+        XCTAssertEqual(preferences.effectiveT9CorrectionStrength, .enhanced)
+
+        preferences.pinyinCorrectionStrength = .off
+        XCTAssertEqual(preferences.effectiveT9CorrectionStrength, .standard)
+
+        preferences.enableT9TouchCorrection = false
+        XCTAssertEqual(preferences.effectiveT9CorrectionStrength, .off)
+    }
 }

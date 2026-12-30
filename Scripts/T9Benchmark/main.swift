@@ -1,7 +1,5 @@
 import Foundation
 import ShuiShuiLogic
-import ShuiShuiRimeEngine
-import ShuiShuiRimeObjC
 
 struct BenchmarkCase {
     let category: String
@@ -14,42 +12,25 @@ struct BenchmarkCase {
 
 struct CaseResult {
     let item: BenchmarkCase
-    let rimeTop1: String
     let finalTop1: String
     let finalTop5: [String]
     let expectedRank: Int? // 1-based, nil if not in returned candidates
     let elapsedMs: Double
-    var pool: [Candidate] = []
+    var keyLatenciesMs: [Double] = []
 
-    var rimeHit1: Bool { rimeTop1 == item.expected }
     var hit1: Bool { expectedRank == 1 }
     var hit3: Bool { (expectedRank ?? Int.max) <= 3 }
     var hit5: Bool { (expectedRank ?? Int.max) <= 5 }
-}
 
-func copyDirectory(from src: URL, to dst: URL) throws {
-    let fm = FileManager.default
-    let resolvedSrc = src.standardizedFileURL.resolvingSymlinksInPath()
-    let srcPrefix = resolvedSrc.path.hasSuffix("/") ? resolvedSrc.path : resolvedSrc.path + "/"
-    try fm.createDirectory(at: dst, withIntermediateDirectories: true)
-    guard let enumerator = fm.enumerator(at: resolvedSrc, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
-    for case let fileURL as URL in enumerator {
-        let resolvedFile = fileURL.standardizedFileURL.resolvingSymlinksInPath()
-        guard resolvedFile.path.hasPrefix(srcPrefix) else { continue }
-        let relPath = String(resolvedFile.path.dropFirst(srcPrefix.count))
-        guard !relPath.isEmpty else { continue }
-        let destURL = dst.appendingPathComponent(relPath)
-        let isDir = (try? resolvedFile.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-        if isDir {
-            try fm.createDirectory(at: destURL, withIntermediateDirectories: true)
-        } else {
-            try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: destURL.path) {
-                try fm.removeItem(at: destURL)
-            }
-            try fm.copyItem(at: resolvedFile, to: destURL)
-        }
+    var charHits: Int {
+        let a = Array(item.expected)
+        let b = Array(finalTop1)
+        let n = min(a.count, b.count)
+        var matched = 0
+        for idx in 0..<n where a[idx] == b[idx] { matched += 1 }
+        return matched
     }
+    var charTotal: Int { item.expected.count }
 }
 
 func loadCases(from url: URL) throws -> [BenchmarkCase] {
@@ -80,92 +61,66 @@ func loadCases(from url: URL) throws -> [BenchmarkCase] {
     return cases
 }
 
-func evaluateCase(_ item: BenchmarkCase, bridge: SSRimeBridge, pinyin: Bool) -> CaseResult {
-    let start = DispatchTime.now().uptimeNanoseconds
+func evaluateStandaloneCase(
+    _ item: BenchmarkCase,
+    standaloneEngine: StandaloneChineseEngine,
+    pinyin: Bool,
+    measureKeystrokeLatency: Bool = false
+) -> CaseResult {
+    if pinyin {
+        let code = item.pinyin.replacingOccurrences(of: " ", with: "")
+        standaloneEngine.setPrecedingContext(item.context)
+        var keyLatencies: [Double] = []
+        let state: CompositionState
+        let start = DispatchTime.now().uptimeNanoseconds
+        if measureKeystrokeLatency {
+            standaloneEngine.clearComposition()
+            var lastState = CompositionState.empty
+            keyLatencies.reserveCapacity(code.utf8.count)
+            for byte in code.utf8 {
+                let kStart = DispatchTime.now().uptimeNanoseconds
+                lastState = standaloneEngine.processASCII(UInt32(byte))
+                keyLatencies.append(Double(DispatchTime.now().uptimeNanoseconds - kStart) / 1e6)
+            }
+            state = lastState
+        } else {
+            state = standaloneEngine.replaceComposition(with: code)
+        }
+        let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+        let cands = state.candidates
+        return CaseResult(
+            item: item,
+            finalTop1: cands.first?.text ?? "(空)",
+            finalTop5: Array(cands.prefix(5).map(\.text)),
+            expectedRank: cands.firstIndex(where: { $0.text == item.expected }).map { $0 + 1 },
+            elapsedMs: elapsedMs,
+            keyLatenciesMs: keyLatencies
+        )
+    }
 
+    let start = DispatchTime.now().uptimeNanoseconds
     let session = T9PinyinSession()
     for ch in item.digits {
         if ch == "'" { session.appendSegmentSeparator() }
         else { session.appendDigit(ch) }
     }
-
-    bridge.clearComposition()
-    if pinyin {
-        let code = item.pinyin.replacingOccurrences(of: " ", with: "")
-        var last: SSRimeSnapshotObjC?
-        for byte in code.utf8 { last = bridge.processKeyCode(Int32(byte), mask: 0, candidateLimit: 20) }
-        let native = last?.candidates.map { Candidate(index: Int($0.index), text: $0.text, comment: $0.comment) } ?? []
-        let current = CompositionState(preedit: last?.preedit ?? "", committedText: last?.committedText,
-                                       candidates: native, hasMoreCandidates: false)
-            .correctingPinyin(strength: .standard, touches: []).candidates
-        let pool = SentenceRecall.pinyin(last?.preedit ?? "", visible: current, context: item.context)
-        return CaseResult(item: item, rimeTop1: native.first?.text ?? "", finalTop1: current.first?.text ?? "",
-                          finalTop5: current.prefix(5).map(\.text),
-                          expectedRank: current.firstIndex { $0.text == item.expected }.map { $0 + 1 },
-                          elapsedMs: Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6, pool: pool)
-    }
-    let query = session.rimeQueryString()
-    guard let raw = bridge.replaceInput(query, candidateLimit: 20) else {
-        let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000.0
-        return CaseResult(item: item, rimeTop1: "(nil)", finalTop1: "(nil)", finalTop5: [], expectedRank: nil, elapsedMs: elapsedMs)
-    }
-    let rawCandidates: [Candidate] = raw.candidates.map {
-        Candidate(index: Int($0.index), text: $0.text, comment: $0.comment)
-    }
-
-    var paths = [Candidate]()
-    var candidates: [Candidate] = raw.committedText == nil
-        ? session.rankedCandidates(rawCandidates, precedingContext: item.context, onFullPaths: { paths = $0 })
-        : rawCandidates
-
-    let didTriggerAbbreviationProbe: Bool
-    if raw.committedText == nil,
-       candidates.first?.isT9Sentence != true {
-        candidates = session.mergingLocalAbbreviationCandidates(into: candidates, precedingContext: item.context)
-        if candidates.contains(where: { $0.isT9Abbreviation }) {
-            didTriggerAbbreviationProbe = true
-        } else if let probe = session.abbreviationProbeQueries(rawPreedit: raw.preedit) {
-            var probedCandidates: [Candidate] = []
-            for probeQuery in probe.queries {
-                if let snap = bridge.replaceInput(probeQuery, candidateLimit: 8) {
-                    probedCandidates.append(contentsOf: snap.candidates.prefix(8).map {
-                        Candidate(index: Int($0.index), text: $0.text, comment: $0.comment)
-                    })
-                }
-            }
-            _ = bridge.replaceInput(query, candidateLimit: 20)
-            candidates = session.mergingAbbreviationCandidates(
-                probedCandidates,
-                expectedCharCount: probe.expectedCharCount,
-                into: candidates,
-                precedingContext: item.context
-            )
-            didTriggerAbbreviationProbe = candidates.contains(where: { $0.isT9Abbreviation })
-        } else {
-            didTriggerAbbreviationProbe = false
-        }
-    } else {
-        didTriggerAbbreviationProbe = false
-    }
-
-    if raw.committedText == nil, !didTriggerAbbreviationProbe {
+    var (candidates, _) = session.decodeStandaloneCandidates(
+        precedingContext: item.context,
+        enableEmoji: false,
+        traditionalChinese: false
+    )
+    candidates = session.mergingLocalAbbreviationCandidates(into: candidates, precedingContext: item.context)
+    if !candidates.contains(where: \.isT9Abbreviation) {
         candidates = session.mergingMixedAbbreviationCandidates(into: candidates, precedingContext: item.context)
     }
-
-    if raw.committedText == nil {
-        candidates = session.mergingShortInitialCandidates(into: candidates, precedingContext: item.context)
-    }
-
-    let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000.0
-    let rank = candidates.firstIndex(where: { $0.text == item.expected }).map { $0 + 1 }
-
+    candidates = session.mergingShortInitialCandidates(into: candidates, precedingContext: item.context)
+    let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
     return CaseResult(
         item: item,
-        rimeTop1: rawCandidates.first?.text ?? "(空)",
         finalTop1: candidates.first?.text ?? "(空)",
-        finalTop5: Array(candidates.prefix(5).map { $0.text }),
-        expectedRank: rank,
-        elapsedMs: elapsedMs, pool: session.sentencePool(visible: candidates, paths: paths)
+        finalTop5: Array(candidates.prefix(5).map(\.text)),
+        expectedRank: candidates.firstIndex(where: { $0.text == item.expected }).map { $0 + 1 },
+        elapsedMs: elapsedMs
     )
 }
 
@@ -182,11 +137,18 @@ func main() throws {
         .deletingLastPathComponent() // repo root
 
     var corpusURL = repoRoot.appendingPathComponent("Scripts/T9Benchmark/corpus_default.tsv")
-    var rimeFolder = "Resources/RimeData"
     var showAllMisses = true
     var categoryFilter: String? = nil
+    var mandarinFullURL: URL? = nil
+    var grammarURL: URL? = nil
 
     let pinyin = args.contains("--pinyin")
+    let desktopWanxiang = args.contains("--desktop-wanxiang")
+    let measureKeystrokes = args.contains("--keystroke-latency")
+    if desktopWanxiang {
+        mandarinFullURL = repoRoot.appendingPathComponent("Resources/Mandarin_full.t9")
+        grammarURL = repoRoot.appendingPathComponent("Resources/RimeData/wanxiang-lts-zh-hans.gram")
+    }
     var i = 0
     while i < args.count {
         switch args[i] {
@@ -195,8 +157,16 @@ func main() throws {
                 corpusURL = URL(fileURLWithPath: args[i + 1])
                 i += 1
             }
-        case "--ios-data":
-            rimeFolder = "Resources/RimeDataIOS"
+        case "--mandarin-full":
+            if i + 1 < args.count {
+                mandarinFullURL = URL(fileURLWithPath: args[i + 1])
+                i += 1
+            }
+        case "--grammar":
+            if i + 1 < args.count {
+                grammarURL = URL(fileURLWithPath: args[i + 1])
+                i += 1
+            }
         case "--category":
             if i + 1 < args.count {
                 categoryFilter = args[i + 1]
@@ -220,78 +190,60 @@ func main() throws {
         exit(1)
     }
 
-    let rimeDataSrc = repoRoot.appendingPathComponent(rimeFolder, isDirectory: true)
-    let rimeBuildSrc = rimeDataSrc.appendingPathComponent("build", isDirectory: true)
-    guard FileManager.default.fileExists(atPath: rimeBuildSrc.path) else {
-        fputs("Missing prebuilt Rime data at \(rimeBuildSrc.path)\n", stderr)
-        exit(1)
+    if mandarinFullURL != nil || grammarURL != nil {
+        StandaloneChineseEngine.configureDesktopLexicon(
+            mandarinURL: mandarinFullURL,
+            grammarURL: grammarURL
+        )
     }
-
-    let tmpBase = FileManager.default.temporaryDirectory
-        .appendingPathComponent("ShuiShuiT9Bench-\(UUID().uuidString)", isDirectory: true)
-    let sharedDir = tmpBase.appendingPathComponent("SharedData", isDirectory: true)
-    let userDir = tmpBase.appendingPathComponent("UserData", isDirectory: true)
-    let logDir = tmpBase.appendingPathComponent("Logs", isDirectory: true)
-    defer { try? FileManager.default.removeItem(at: tmpBase) }
-
-    try copyDirectory(from: rimeDataSrc, to: sharedDir)
-    try FileManager.default.createDirectory(at: userDir, withIntermediateDirectories: true)
-    try FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
-    try FileManager.default.copyItem(
-        at: sharedDir.appendingPathComponent("default.yaml"),
-        to: userDir.appendingPathComponent("default.yaml")
-    )
-    try copyDirectory(from: rimeBuildSrc, to: userDir.appendingPathComponent("build", isDirectory: true))
-
-    T9PinyinSession.prepareSentenceDecoder()
-    let bridge = SSRimeBridge()
-    bridge.setup(
-        withSharedDataDir: sharedDir.path,
-        userDataDir: userDir.path,
-        logDir: logDir.path,
-        fullMaintenance: false,
-        runMaintenance: false
-    )
-    guard bridge.isStarted, bridge.selectSchema(pinyin ? CorrectionStrength.standard.pinyinSchema : "shuishui_t9") else {
-        fputs("Failed to start SSRimeBridge or select shuishui_t9\n", stderr)
-        exit(1)
-    }
+    T9PinyinSession.prepareStandaloneResources()
+    let prefs = PreferencesStore(defaults: UserDefaults(suiteName: "com.shuishui.bench.\(UUID().uuidString)") ?? .standard)
+    prefs.enableEmojiCandidates = false
+    prefs.traditionalChinese = false
+    let standaloneEngine = StandaloneChineseEngine(preferences: prefs)
+    _ = standaloneEngine.warmUpSchema("shuishui_pinyin")
 
     var results: [CaseResult] = []
     results.reserveCapacity(cases.count)
     for item in cases {
-        results.append(evaluateCase(item, bridge: bridge, pinyin: pinyin))
+        results.append(evaluateStandaloneCase(
+            item,
+            standaloneEngine: standaloneEngine,
+            pinyin: pinyin,
+            measureKeystrokeLatency: measureKeystrokes
+        ))
     }
 
     let total = results.count
-    let rimeHit1 = results.filter(\.rimeHit1).count
     let hit1 = results.filter(\.hit1).count
     let hit3 = results.filter(\.hit3).count
     let hit5 = results.filter(\.hit5).count
+    let charHits = results.map(\.charHits).reduce(0, +)
+    let charTotal = results.map(\.charTotal).reduce(0, +)
     let avgMs = results.map(\.elapsedMs).reduce(0, +) / Double(total)
     let maxMs = results.map(\.elapsedMs).max() ?? 0
+    let sortedElapsed = results.map(\.elapsedMs).sorted()
+    let p99SentenceMs = sortedElapsed[min(sortedElapsed.count - 1, Int(Double(sortedElapsed.count) * 0.99))]
 
-    print("=== 睡睡输入法 \(pinyin ? "全拼" : "T9") 离线准确率基准 ===")
-    for k in [4, 6, 8, 12] {
-        let hits = results.filter { r in
-            r.hit1 || r.pool.prefix(k).contains { $0.text == r.item.expected }
-        }.count
-        print("  保留本地首选 + 完整候选召回@\(k)  \(formatPct(hits, total))")
-    }
-    print("  可重排样本 \(results.filter { $0.pool.count > 1 }.count)/\(total)")
-    if let i = args.firstIndex(of: "--pool-tsv"), i + 1 < args.count {
-        let rows = results.map { r in
-            ([r.item.context, r.item.expected, r.finalTop1] + r.pool.map(\.text)).joined(separator: "\t")
-        }
-        try (rows.joined(separator: "\n") + "\n").write(toFile: args[i + 1], atomically: true, encoding: .utf8)
-    }
-    print("语料文件: \(corpusURL.lastPathComponent) | Rime 数据: \(rimeFolder) | 样本数: \(total)")
+    let modeLabel = (desktopWanxiang ? "桌面万象 " : "独立引擎 ") + (pinyin ? "全拼" : "T9")
+    print("=== 睡睡输入法 \(modeLabel) 离线准确率基准 ===")
+    print("语料文件: \(corpusURL.lastPathComponent) | 样本数: \(total)")
     print("总计:")
-    print("  Rime 原生 Top-1 : \(formatPct(rimeHit1, total))")
     print("  睡睡最终  Top-1 : \(formatPct(hit1, total))")
     print("  睡睡最终  Top-3 : \(formatPct(hit3, total))")
     print("  睡睡最终  Top-5 : \(formatPct(hit5, total))")
-    print(String(format: "  平均耗时        : %.2f ms/句 (最大 %.2f ms)", avgMs, maxMs))
+    print("  字级准确率      : \(formatPct(charHits, charTotal))")
+    print(String(format: "  平均耗时        : %.2f ms/句 (P99 %.2f ms, 最大 %.2f ms)", avgMs, p99SentenceMs, maxMs))
+    let allKeyLatencies = results.flatMap(\.keyLatenciesMs).sorted()
+    if !allKeyLatencies.isEmpty {
+        let keyAvg = allKeyLatencies.reduce(0, +) / Double(allKeyLatencies.count)
+        let keyP50 = allKeyLatencies[allKeyLatencies.count / 2]
+        let keyP95 = allKeyLatencies[min(allKeyLatencies.count - 1, Int(Double(allKeyLatencies.count) * 0.95))]
+        let keyP99 = allKeyLatencies[min(allKeyLatencies.count - 1, Int(Double(allKeyLatencies.count) * 0.99))]
+        let keyMax = allKeyLatencies.last ?? 0
+        print(String(format: "  单键延迟(%d键)  : avg %.2f ms | P50 %.2f ms | P95 %.2f ms | P99 %.2f ms | max %.2f ms",
+                     allKeyLatencies.count, keyAvg, keyP50, keyP95, keyP99, keyMax))
+    }
     print("")
 
     var seenCats: [String] = []
@@ -303,11 +255,10 @@ func main() throws {
     for cat in seenCats {
         let sub = results.filter { $0.item.category == cat }
         let n = sub.count
-        let r1 = sub.filter(\.rimeHit1).count
         let h1 = sub.filter(\.hit1).count
         let h3 = sub.filter(\.hit3).count
         let h5 = sub.filter(\.hit5).count
-        print("  [\(cat)] Rime@1 \(formatPct(r1, n)) -> 睡睡@1 \(formatPct(h1, n)) | @3 \(formatPct(h3, n)) | @5 \(formatPct(h5, n))")
+        print("  [\(cat)] @1 \(formatPct(h1, n)) | @3 \(formatPct(h3, n)) | @5 \(formatPct(h5, n))")
     }
 
     let misses = results.filter { !$0.hit1 }

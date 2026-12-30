@@ -40,9 +40,18 @@ public extension Candidate {
     fileprivate static let sentencePrefixIndex = -9030
     fileprivate static let typoCorrectionIndex = -9040
     fileprivate static let sentenceFinalParticleIndex = -9050
+    internal static let emojiCandidateBase = -9060
+    internal static let standaloneFullBase = -10_000
+    internal static let standalonePrefixBase = -20_000
+
     var isT9Sentence: Bool { (Self.sentenceIndex - 3 ... Self.sentenceIndex).contains(index) }
     var isT9Abbreviation: Bool { (Self.abbreviationIndex - 5 ... Self.abbreviationIndex).contains(index) }
-    var isT9SentencePrefix: Bool { (Self.sentencePrefixIndex - 2 ... Self.sentencePrefixIndex).contains(index) }
+    var isT9SentencePrefix: Bool {
+        (Self.sentencePrefixIndex - 2 ... Self.sentencePrefixIndex).contains(index)
+            || (-39_999 ... Self.standalonePrefixBase).contains(index)
+    }
+    var isT9StandaloneFull: Bool { (-19_999 ... Self.standaloneFullBase).contains(index) }
+    var isT9EmojiCandidate: Bool { (-9099 ... Self.emojiCandidateBase).contains(index) }
     var isT9TypoCorrection: Bool { (Self.typoCorrectionIndex - 2 ... Self.typoCorrectionIndex).contains(index) }
     var isSentenceFinalParticle: Bool { index == Self.sentenceFinalParticleIndex }
 }
@@ -73,14 +82,20 @@ public extension T9PinyinSession {
         precedingContext: String = "",
         personalFrequency: T9PersonalFrequencyStore? = nil,
         personalPredictions: PersonalPredictionStore? = nil,
+        personalFreqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
+        personalPredSnapshot: PersonalPredictionStore.DecodeSnapshot? = nil,
+        isCancelled: () -> Bool = { false },
         onFullPaths: (([Candidate]) -> Void)? = nil
     ) -> [Candidate] {
-        guard let first = candidates.first, let hint = first.comment,
+        guard !isCancelled(),
+              let first = candidates.first, let hint = first.comment,
               unlockedInput.last != "'",
               lockedSegments.count <= 24, unlockedInput.utf8.count <= 64,
               let model = T9SentenceDecoder.shared else { return candidates }
         let chunks = unlockedInput.split(separator: "'")
         guard matchingReading(hint, for: chunks) != nil else { return candidates }
+        let freqSnap = personalFreqSnapshot ?? personalFrequency?.makeDecodeSnapshot()
+        let predSnap = personalPredSnapshot ?? personalPredictions?.makeDecodeSnapshot()
         let context = model.context(from: precedingContext)
         if (1...2).contains(first.text.count) {
             guard candidates.count > 1 else { return candidates }
@@ -88,8 +103,8 @@ public extension T9PinyinSession {
                 candidates,
                 context: context,
                 precedingText: precedingContext,
-                personalFrequency: personalFrequency,
-                personalPredictions: personalPredictions,
+                freqSnapshot: freqSnap,
+                predSnapshot: predSnap,
                 matching: { reading in
                     matchingReading(reading, for: chunks) != nil
                 }
@@ -101,8 +116,9 @@ public extension T9PinyinSession {
             locks: lockedSegments,
             digits: unlockedInput,
             context: context,
-            personalFrequency: personalFrequency,
-            personalPredictions: personalPredictions,
+            freqSnapshot: freqSnap,
+            predSnapshot: predSnap,
+            isCancelled: isCancelled,
             onFullPaths: onFullPaths
         )
     }
@@ -114,12 +130,16 @@ public extension T9PinyinSession {
         into candidates: [Candidate],
         precedingContext: String = "",
         personalFrequency: T9PersonalFrequencyStore? = nil,
-        personalPredictions: PersonalPredictionStore? = nil
+        personalPredictions: PersonalPredictionStore? = nil,
+        personalFreqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
+        personalPredSnapshot: PersonalPredictionStore.DecodeSnapshot? = nil,
+        isCancelled: () -> Bool = { false }
     ) -> [Candidate] {
-        guard !candidates.isEmpty,
+        guard !isCancelled(),
+              !candidates.isEmpty,
               unlockedInput.last != "'",
-              lockedSegments.count <= 16,
-              (4...24).contains(unlockedInput.utf8.count),
+              lockedSegments.count <= 12,
+              (4...16).contains(unlockedInput.utf8.count),
               candidates.first?.isT9Abbreviation != true,
               let model = T9SentenceDecoder.shared else { return candidates }
         let chunks = unlockedInput.split(separator: "'")
@@ -137,14 +157,17 @@ public extension T9PinyinSession {
                 return candidates
             }
         }
+        let freqSnap = personalFreqSnapshot ?? personalFrequency?.makeDecodeSnapshot()
+        let predSnap = personalPredSnapshot ?? personalPredictions?.makeDecodeSnapshot()
         return model.rankMixedAbbreviation(
             candidates,
             locks: lockedSegments,
             digits: unlockedInput,
             context: context,
             hasValidFullPrimary: hasValidFullPrimary,
-            personalFrequency: personalFrequency,
-            personalPredictions: personalPredictions
+            freqSnapshot: freqSnap,
+            predSnapshot: predSnap,
+            isCancelled: isCancelled
         )
     }
 
@@ -224,7 +247,8 @@ public extension T9PinyinSession {
     func mergingLocalAbbreviationCandidates(
         into candidates: [Candidate],
         precedingContext: String = "",
-        personalFrequency: T9PersonalFrequencyStore? = nil
+        personalFrequency: T9PersonalFrequencyStore? = nil,
+        personalFreqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil
     ) -> [Candidate] {
         guard !candidates.isEmpty,
               lockedSegments.isEmpty,
@@ -233,12 +257,13 @@ public extension T9PinyinSession {
               (3...8).contains(unlockedInput.count),
               candidates.first?.isT9Sentence != true,
               let model = T9SentenceDecoder.shared else { return candidates }
+        let freqSnap = personalFreqSnapshot ?? personalFrequency?.makeDecodeSnapshot()
         let context = model.context(from: precedingContext)
         return model.mergingLocalTrailingInitials(
             digits: unlockedInput,
             into: candidates,
             context: context,
-            personalWordBonus: { personalFrequency?.wordBonus(for: $0) ?? 0 }
+            personalWordBonus: { freqSnap?.wordBonus(for: $0) ?? 0 }
         )
     }
 
@@ -249,19 +274,21 @@ public extension T9PinyinSession {
     func mergingShortInitialCandidates(
         into candidates: [Candidate],
         precedingContext: String = "",
-        personalFrequency: T9PersonalFrequencyStore? = nil
+        personalFrequency: T9PersonalFrequencyStore? = nil,
+        personalFreqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil
     ) -> [Candidate] {
         guard lockedSegments.isEmpty,
               !unlockedInput.contains("'"),
               (2...4).contains(unlockedInput.count),
               unlockedInput.allSatisfy({ ("2"..."9").contains($0) }),
               let model = T9SentenceDecoder.shared else { return candidates }
+        let freqSnap = personalFreqSnapshot ?? personalFrequency?.makeDecodeSnapshot()
         let context = model.context(from: precedingContext)
         return model.mergingShortInitials(
             digits: unlockedInput,
             into: candidates,
             context: context,
-            personalWordBonus: { personalFrequency?.wordBonus(for: $0) ?? 0 }
+            personalWordBonus: { freqSnap?.wordBonus(for: $0) ?? 0 }
         )
     }
 
@@ -274,9 +301,12 @@ public extension T9PinyinSession {
         strength: CorrectionStrength = .standard,
         precedingContext: String = "",
         personalFrequency: T9PersonalFrequencyStore? = nil,
-        preserveAbbreviation: Bool = false
+        personalFreqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
+        preserveAbbreviation: Bool = false,
+        isCancelled: () -> Bool = { false }
     ) -> [Candidate] {
-        guard strength != .off,
+        guard !isCancelled(),
+              strength != .off,
               unlockedInput.last != "'",
               !unlockedInput.contains("'"),
               (4...18).contains(unlockedInput.count),
@@ -297,6 +327,7 @@ public extension T9PinyinSession {
             guard let first = candidates.first, let hint = first.comment else { return false }
             return matchingReading(hint, for: chunks) != nil
         }()
+        let freqSnap = personalFreqSnapshot ?? personalFrequency?.makeDecodeSnapshot()
         return model.mergingTypoCorrections(
             locks: lockedSegments,
             digits: unlockedInput,
@@ -305,7 +336,8 @@ public extension T9PinyinSession {
             exactCoversAll: exactCoversAll,
             strength: strength,
             context: context,
-            personalWordBonus: { personalFrequency?.wordBonus(for: $0) ?? 0 }
+            freqSnapshot: freqSnap,
+            isCancelled: isCancelled
         )
     }
 }
@@ -353,7 +385,7 @@ private final class T9DecodeCache: @unchecked Sendable {
         locksKey: String,
         digits: String,
         personalVersion: Int
-    ) -> (prefixDigitsCount: Int, graph: [[T9SentenceDecoder.WordEdge]])? {
+    ) -> (sharedDigitsCount: Int, graph: [[T9SentenceDecoder.WordEdge]])? {
         lock.lock()
         defer { lock.unlock() }
         guard locksKey == lastLocksKey, personalVersion == lastPersonalVersion,
@@ -361,7 +393,7 @@ private final class T9DecodeCache: @unchecked Sendable {
               !digits.contains("'"), !lastDigits.contains("'"),
               digits.hasPrefix(lastDigits) || lastDigits.hasPrefix(digits) else { return nil }
         let shared = min(digits.count, lastDigits.count)
-        guard shared > 19 else { return nil }
+        guard shared >= 4 else { return nil }
         return (shared, lastWordGraph)
     }
 
@@ -379,39 +411,148 @@ private final class T9DecodeCache: @unchecked Sendable {
 private final class T9DecoderBox: @unchecked Sendable {
     private let lock = NSLock()
     private var cached: T9SentenceDecoder?
+    private var cachedSourceKey: String?
+    private var cachedIsFull: Bool = false
+    private var customMandarinURL: URL?
+    private var cachedGrammar: WanxiangGrammar?
+    private var cachedGrammarURL: URL?
+
+    func isUsingFullLexicon() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cachedIsFull
+    }
+
+    func configureExternalResources(mandarinURL: URL?, grammarURL: URL?) {
+        lock.lock()
+        if customMandarinURL != mandarinURL {
+            customMandarinURL = mandarinURL
+            cached = nil
+            cachedSourceKey = nil
+            cachedIsFull = false
+        }
+        if cachedGrammarURL != grammarURL {
+            cachedGrammar?.releaseMemory()
+            cachedGrammar = nil
+            cachedGrammarURL = grammarURL
+        }
+        lock.unlock()
+
+        if let grammarURL {
+            let loaded = WanxiangGrammar(fileURL: grammarURL)
+            lock.lock()
+            if cachedGrammarURL == grammarURL {
+                cachedGrammar = loaded
+            }
+            lock.unlock()
+        }
+    }
+
+    func getGrammar() -> WanxiangGrammar? {
+        lock.lock()
+        if let g = cachedGrammar, g.isLoaded {
+            lock.unlock()
+            return g
+        }
+        let url = cachedGrammarURL
+        lock.unlock()
+        guard let url else { return nil }
+        guard let reloaded = WanxiangGrammar(fileURL: url) else { return nil }
+        lock.lock()
+        if cachedGrammarURL == url {
+            cachedGrammar = reloaded
+            lock.unlock()
+            return reloaded
+        }
+        let current = cachedGrammar
+        lock.unlock()
+        return current
+    }
 
     func getOrLoad() -> T9SentenceDecoder? {
         lock.lock()
-        if let cached {
+        let overrideURL = customMandarinURL
+        lock.unlock()
+
+        let targetURL: URL?
+        let isFull: Bool
+        let sourceKey: String
+        if let overrideURL {
+            targetURL = overrideURL
+            isFull = true
+            sourceKey = "custom:\(overrideURL.path)"
+        } else {
+            let prefs = PreferencesStore()
+            let wantsFull = prefs.offlineLexiconTier == .full
+            let gen = prefs.lexiconPackGeneration
+            let fullURL = wantsFull ? OfflineLexiconPackLayout.installedMandarinFullURL() : nil
+            if let fullURL {
+                targetURL = fullURL
+                isFull = true
+            } else {
+                targetURL = Bundle.logicResources.url(forResource: "Mandarin", withExtension: "t9")
+                isFull = false
+            }
+            guard let url = targetURL else { return nil }
+            sourceKey = "\(isFull ? "full" : "lite"):g\(gen):\(url.path)"
+        }
+        guard let url = targetURL else { return nil }
+
+        lock.lock()
+        if let cached, cachedSourceKey == sourceKey {
             lock.unlock()
             return cached
         }
         lock.unlock()
 
-        guard let url = Bundle.logicResources.url(forResource: "Mandarin", withExtension: "t9"),
-              let data = try? Data(contentsOf: url, options: .alwaysMapped),
-              let decoded = T9SentenceDecoder(data) else { return nil }
+        guard let data = try? Data(contentsOf: url, options: .alwaysMapped),
+              let decoded = T9SentenceDecoder(data) else {
+            // Fall back to bundled lite Mandarin.t9 if the downloaded full file is unreadable.
+            if isFull,
+               let fallbackURL = Bundle.logicResources.url(forResource: "Mandarin", withExtension: "t9"),
+               let fallbackData = try? Data(contentsOf: fallbackURL, options: .alwaysMapped),
+               let fallbackDecoded = T9SentenceDecoder(fallbackData) {
+                lock.lock()
+                defer { lock.unlock() }
+                cached = fallbackDecoded
+                cachedSourceKey = "lite:fallback:\(fallbackURL.path)"
+                cachedIsFull = false
+                return fallbackDecoded
+            }
+            return nil
+        }
 
         lock.lock()
         defer { lock.unlock() }
-        if let existing = cached {
-            return existing
-        }
         cached = decoded
+        cachedSourceKey = sourceKey
+        cachedIsFull = isFull
         return decoded
     }
 
     func release() {
         lock.lock()
         cached = nil
+        cachedSourceKey = nil
+        cachedIsFull = false
+        cachedGrammar?.releaseMemory()
+        cachedGrammar = nil
         lock.unlock()
     }
 }
 
-private struct T9SentenceDecoder {
+internal struct T9SentenceDecoder {
     private static let sharedBox = T9DecoderBox()
     static var shared: Self? { sharedBox.getOrLoad() }
-    static func releaseMemory() { sharedBox.release() }
+    static var wanxiangGrammar: WanxiangGrammar? { sharedBox.getGrammar() }
+    static var isUsingFullLexicon: Bool { sharedBox.isUsingFullLexicon() }
+    static func configureExternalResources(mandarinURL: URL?, grammarURL: URL?) {
+        sharedBox.configureExternalResources(mandarinURL: mandarinURL, grammarURL: grammarURL)
+    }
+    static func releaseMemory() {
+        sharedBox.release()
+        T9StandaloneResources.releaseMemory()
+    }
 
     struct Letter {
         let id: Int
@@ -427,28 +568,57 @@ private struct T9SentenceDecoder {
         let priority: Int
     }
 
-    private let data: Data
+    private final class AbbreviationIndexBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var built = false
+        private var shortInitialWords = [String: [ShortInitialEntry]]()
+        private var trailingInitialIndex = [String: [ShortInitialEntry]]()
+
+        func getOrBuild(_ builder: () -> ([String: [ShortInitialEntry]], [String: [ShortInitialEntry]])) -> (
+            short: [String: [ShortInitialEntry]],
+            trailing: [String: [ShortInitialEntry]]
+        ) {
+            lock.lock()
+            if built {
+                let result = (shortInitialWords, trailingInitialIndex)
+                lock.unlock()
+                return result
+            }
+            lock.unlock()
+            let (s, t) = builder()
+            lock.lock()
+            if !built {
+                shortInitialWords = s
+                trailingInitialIndex = t
+                built = true
+            }
+            let result = (shortInitialWords, trailingInitialIndex)
+            lock.unlock()
+            return result
+        }
+    }
+
+    internal let data: Data
     private let tuning = T9DecoderTuning.default
     private let cache = T9DecodeCache()
+    private let abbrevIndexBox = AbbreviationIndexBox()
     private let isWeightedPhrases: Bool
     private let phraseStartU64: Int
     private let phraseCount: Int
     private let latticeStartU64: Int
-    private let latticeCount: Int
+    internal let latticeCount: Int
     private let wordBigramStartU64: Int
     private let wordBigramCount: Int
     private let abbrevStartU64: Int
     private let abbrevCount: Int
     private let offsets: [Int]
     private let records: Int
-    private var byIDAndDigits = [Int: [String: Letter]]()
-    private var byChar = [Character: Letter]()
-    private var byID = [Int: Letter]()
-    private var byDigits = [String: [Letter]]()
-    private var byPinyin = [String: [Letter]]()
-    private var byInitialDigit = [Character: [Letter]]()
-    private var shortInitialWords = [String: [ShortInitialEntry]]()
-    private var trailingInitialIndex = [String: [ShortInitialEntry]]()
+    internal var byIDAndDigits = [Int: [String: Letter]]()
+    internal var byChar = [Character: Letter]()
+    internal var byID = [Int: Letter]()
+    internal var byDigits = [String: [Letter]]()
+    internal var byPinyin = [String: [Letter]]()
+    internal var byInitialDigit = [Character: [Letter]]()
 
     // Scripts/build_t9.py writes little-endian records (T9C5 exact-abbrev+word-bigram, T9C4 word-bigram, T9C3 word-lattice, T9C2 weighted phrases, or legacy T9C1).
     fileprivate init?(_ data: Data) {
@@ -479,7 +649,10 @@ private struct T9SentenceDecoder {
         let bounds = data.withUnsafeBytes { bytes in
             bytes.bindMemory(to: UInt32.self)[(start / 4)..<(end / 4)].map(Int.init)
         }
-        guard bounds.last == recordCount, bounds == bounds.sorted() else { return nil }
+        guard bounds.last == recordCount else { return nil }
+        for idx in 1..<bounds.count where bounds[idx] < bounds[idx - 1] {
+            return nil
+        }
         self.data = data
         self.latticeStartU64 = paddedTextEnd / 8
         self.latticeCount = latticeEntries
@@ -489,6 +662,20 @@ private struct T9SentenceDecoder {
         self.abbrevCount = abbrevEntries
         offsets = bounds
         records = end / 4
+
+        byChar.reserveCapacity(4096)
+        byID.reserveCapacity(4096)
+        byIDAndDigits.reserveCapacity(4096)
+        byDigits.reserveCapacity(260)
+        byPinyin.reserveCapacity(440)
+        byInitialDigit.reserveCapacity(8)
+
+        let asciiDigitMap: [Character?] = [
+            "2","2","2", "3","3","3", "4","4","4", "5","5","5", "6","6","6",
+            "7","7","7","7", "8","8","8", "9","9","9","9"
+        ]
+        var pinyinToDigitsCache = [String: String]()
+        pinyinToDigitsCache.reserveCapacity(440)
 
         for line in String(decoding: data[alphabet..<textEnd], as: UTF8.self).split(separator: "\n") {
             let fields = line.split(separator: " ")
@@ -500,7 +687,14 @@ private struct T9SentenceDecoder {
                 byChar[char] = letter
                 byID[id] = letter
             }
-            let d = T9PinyinSession.digits(for: pinyin)
+            let d: String
+            if let cached = pinyinToDigitsCache[pinyin] {
+                d = cached
+            } else {
+                let computed = T9PinyinSession.digits(for: pinyin)
+                pinyinToDigitsCache[pinyin] = computed
+                d = computed
+            }
             if let existing = byIDAndDigits[id]?[d] {
                 if prior > existing.prior {
                     byIDAndDigits[id, default: [:]][d] = letter
@@ -510,7 +704,8 @@ private struct T9SentenceDecoder {
             }
             byDigits[d, default: []].append(letter)
             byPinyin[pinyin, default: []].append(letter)
-            if let firstChar = pinyin.first, let digit = T9PinyinSession.digits(for: String(firstChar)).first {
+            if let firstByte = pinyin.utf8.first, firstByte >= 97, firstByte <= 122,
+               let digit = asciiDigitMap[Int(firstByte - 97)] {
                 byInitialDigit[digit, default: []].append(letter)
             }
         }
@@ -544,10 +739,23 @@ private struct T9SentenceDecoder {
                 byInitialDigit[key] = Array(list.prefix(36))
             }
         }
-        buildCompactAbbreviationIndexes()
     }
 
-    private mutating func buildCompactAbbreviationIndexes() {
+    private func abbreviationIndexes() -> (
+        short: [String: [ShortInitialEntry]],
+        trailing: [String: [ShortInitialEntry]]
+    ) {
+        abbrevIndexBox.getOrBuild {
+            self.buildCompactAbbreviationIndexes()
+        }
+    }
+
+    private func buildCompactAbbreviationIndexes() -> (
+        [String: [ShortInitialEntry]],
+        [String: [ShortInitialEntry]]
+    ) {
+        var shortInitialWords = [String: [ShortInitialEntry]]()
+        var trailingInitialIndex = [String: [ShortInitialEntry]]()
         // 1. Seed curated everyday 2-3 key pure-initial phrases with highest priority so chat
         //    staples are always ranked intuitively (e.g. 64->你好, 72->收到, 97->微信, 63->没事).
         let curatedShort: [(text: String, reading: String, priority: Int)] = [
@@ -589,7 +797,7 @@ private struct T9SentenceDecoder {
 
         // 2. Mine high-frequency 2..3 char words from T9C3/T9C4 word-lattice for both
         //    2-3 key pure-initial abbreviations AND local `full_syllable + trailing_initial` abbreviations.
-        guard latticeCount > 0 else { return }
+        guard latticeCount > 0 else { return (shortInitialWords, trailingInitialIndex) }
         var trailingSeen = [String: Set<String>]()
         data.withUnsafeBytes { bytes in
             let words = bytes.bindMemory(to: UInt64.self)
@@ -667,6 +875,7 @@ private struct T9SentenceDecoder {
                 trailingInitialIndex[k] = Array(list.prefix(6))
             }
         }
+        return (shortInitialWords, trailingInitialIndex)
     }
 
     // Deterministic 58-bit word-pair hash matching Scripts/build_t9.py.
@@ -682,7 +891,7 @@ private struct T9SentenceDecoder {
         return (h >> 6) & ((UInt64(1) << 58) - 1)
     }
 
-    private static func packWordKey(_ letters: [Letter]) -> UInt64 {
+    internal static func packWordKey(_ letters: [Letter]) -> UInt64 {
         guard (2...4).contains(letters.count) else { return 0 }
         var key: UInt64 = 0
         for letter in letters {
@@ -768,10 +977,10 @@ private struct T9SentenceDecoder {
     }
 
     /// Binary-searches the mmap'd T9C5 exact-pinyin pure-initial abbreviation table (2..4 keys).
-    private func lookupExactAbbrevs(digits: String) -> [ShortInitialEntry] {
+    internal func lookupExactAbbrevs(digits: String) -> [ShortInitialEntry] {
         guard abbrevCount > 0, (2...4).contains(digits.count),
               let digitKey = Self.encodeDigitKey(digits[...], minLen: 2) else {
-            return shortInitialWords[digits] ?? []
+            return abbreviationIndexes().short[digits] ?? []
         }
         let digitChars = Array(digits)
         return data.withUnsafeBytes { bytes in
@@ -840,7 +1049,7 @@ private struct T9SentenceDecoder {
         }
     }
 
-    private static func encodeDigitKey(_ slice: Substring, minLen: Int = 3) -> UInt64? {
+    internal static func encodeDigitKey(_ slice: Substring, minLen: Int = 3) -> UInt64? {
         let count = slice.utf8.count
         guard (minLen...19).contains(count) else { return nil }
         var packed: UInt64 = 0
@@ -875,7 +1084,7 @@ private struct T9SentenceDecoder {
     }
 
     /// Binary-searches the mmap'd T9C3 word-lattice index for multi-character words matching `digitKey`.
-    private func lookupWordLattice(
+    internal func lookupWordLattice(
         _ digitKey: UInt64,
         digitsSlice: Substring,
         in words: UnsafeBufferPointer<UInt64>,
@@ -915,46 +1124,51 @@ private struct T9SentenceDecoder {
         return results
     }
 
-    private func buildWordEdges(
+    internal func buildWordEdges(
         locks: [T9LockedSegment],
         digits: String,
         charGraph: [[Edge]],
         words: UnsafeBufferPointer<UInt64>,
-        personalFrequency: T9PersonalFrequencyStore? = nil
+        freqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil
     ) -> [[WordEdge]] {
         let totalNodes = charGraph.count
         var wordGraph = Array(repeating: [WordEdge](), count: totalNodes)
-        let hasPersonalWords = personalFrequency?.hasLearnedWordEdges == true
+        let hasPersonalWords = freqSnapshot?.hasLearnedWordEdges == true
         guard latticeCount > 0 || hasPersonalWords else { return wordGraph }
 
         let locksKey = locks.map(\.pinyin).joined(separator: "'")
-        let personalVersion = personalFrequency?.version ?? 0
+        let personalVersion = freqSnapshot?.version ?? 0
         let reusable = cache.reusableWordGraphPrefix(
             locksKey: locksKey,
             digits: digits,
             personalVersion: personalVersion
         )
-        let reusableSafeCount = reusable.map { max(0, $0.prefixDigitsCount - 19) } ?? 0
 
         var node = locks.count
         for chunk in digits.split(separator: "'") {
             let indices = Array(chunk.indices)
             let chunkLen = indices.count
+            let reusableShared = reusable?.sharedDigitsCount ?? 0
+            let reusableEndNode = node + reusableShared
             for localStart in 0..<chunkLen {
-                if let cached = reusable, localStart < reusableSafeCount,
-                   node + localStart < cached.graph.count {
-                    // Reuse validated edges whose spans fall strictly inside the unchanged prefix.
-                    let copied = cached.graph[node + localStart].filter { edge in
-                        edge.end <= totalNodes && (edge.end == totalNodes || !charGraph[edge.end].isEmpty)
-                    }
-                    wordGraph[node + localStart] = copied
-                    continue
-                }
                 let maxSpan = min(19, chunkLen - localStart)
                 guard maxSpan >= 3 else { continue }
-                for span in 3...maxSpan {
+                var startSpan = 3
+                if let cached = reusable, localStart < reusableShared,
+                   node + localStart < cached.graph.count {
+                    // Reuse all edges strictly contained within the unchanged prefix [0..<shared].
+                    // Cached edges are stored independent of charGraph reachability so newly-completable
+                    // intermediate nodes on subsequent keystrokes are never missing.
+                    let copied = cached.graph[node + localStart].filter { edge in
+                        edge.end <= reusableEndNode && edge.end <= totalNodes
+                    }
+                    wordGraph[node + localStart] = copied
+                    // Only compute new spans crossing past the cached prefix (zero extra lookups on backspace).
+                    startSpan = max(3, reusableShared - localStart + 1)
+                    if startSpan > maxSpan { continue }
+                }
+                for span in startSpan...maxSpan {
                     let endNode = node + localStart + span
-                    guard endNode == totalNodes || !charGraph[endNode].isEmpty else { continue }
                     let startIdx = indices[localStart]
                     let endIdx = localStart + span < chunkLen ? indices[localStart + span] : chunk.endIndex
                     let slice = chunk[startIdx..<endIdx]
@@ -963,7 +1177,9 @@ private struct T9SentenceDecoder {
                         let matches = lookupWordLattice(key, digitsSlice: slice, in: words, limit: 6)
                         for match in matches {
                             let wKey = Self.packWordKey(match.letters)
-                            seenWords.insert(String(match.letters.map(\.char)))
+                            if hasPersonalWords {
+                                seenWords.insert(String(match.letters.map(\.char)))
+                            }
                             wordGraph[node + localStart].append(
                                 WordEdge(end: endNode, letters: match.letters, tier: match.tier, wordKey: wKey)
                             )
@@ -971,7 +1187,7 @@ private struct T9SentenceDecoder {
                     }
                     // Dynamically inject user-learned 2..5 char words (names, slang, custom phrases)
                     // as first-class lattice hyperedges so personal vocabulary wins inside new sentences.
-                    if hasPersonalWords, let learned = personalFrequency?.learnedWordEdges(forDigits: String(slice)),
+                    if hasPersonalWords, let learned = freqSnapshot?.learnedWordEdges(forDigits: String(slice)),
                        !learned.isEmpty {
                         for entry in learned {
                             guard !seenWords.contains(entry.text) else { continue }
@@ -1279,14 +1495,14 @@ private struct T9SentenceDecoder {
 
     // An edge consumes a complete syllable (or a penalized 1-digit initial in mixed-abbrev mode).
     // No edge crosses a manual split.
-    private struct Edge {
+    internal struct Edge {
         let end: Int
         let choices: [Letter]
         let penalty: Int
         let isInitial: Bool
     }
 
-    private func edges(locks: [T9LockedSegment], digits: String, allowInitials: Bool = false, exactPinyin: Bool = false) -> [[Edge]] {
+    internal func edges(locks: [T9LockedSegment], digits: String, allowInitials: Bool = false, exactPinyin: Bool = false) -> [[Edge]] {
         var graph = [[Edge]]()
         for lock in locks {
             guard let choices = byPinyin[lock.pinyin] else { return [] }
@@ -1349,7 +1565,9 @@ private struct T9SentenceDecoder {
     private func backwardHeuristic(
         _ graph: [[Edge]],
         table: UnsafeBufferPointer<UInt32>,
-        choiceLimit: Int
+        choiceLimit: Int,
+        budgetLimit: Int = 80_000,
+        isCancelled: () -> Bool = { false }
     ) -> ([[Int: Int]], [Int])? {
         let n = graph.count
         var hMap = Array(repeating: [Int: Int](), count: n + 1)
@@ -1368,8 +1586,9 @@ private struct T9SentenceDecoder {
             hMap[n][cid] = transition(table, 0, cid, 2)
         }
 
-        var budget = 80_000
+        var budget = budgetLimit
         for i in stride(from: n - 1, through: 1, by: -1) {
+            if isCancelled() { return nil }
             var nextItems = [(base: Int, id: Int)]()
             for edge in graph[i] {
                 let endMap = hMap[edge.end]
@@ -1393,6 +1612,7 @@ private struct T9SentenceDecoder {
                     if item.base + 127 <= best { break }
                     budget -= 1
                     if budget < 0 { return nil }
+                    if (budget & 255) == 0, isCancelled() { return nil }
                     let score = item.base + transition(table, 0, prevID, item.id)
                     if score > best { best = score }
                 }
@@ -1424,16 +1644,36 @@ private struct T9SentenceDecoder {
         return raw + compoundBoost
     }
 
-    private func decode(
+    internal func decode(
         _ graph: [[Edge]],
         wordGraph: [[WordEdge]] = [],
         native: [Letter],
         context: Context = .sentenceStart,
-        personalWordBonus: (String) -> Int = { _ in 0 },
-        personalTransitionBonus: (String, String) -> Int = { _, _ in 0 },
+        freqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
+        predSnapshot: PersonalPredictionStore.DecodeSnapshot? = nil,
+        grammar: WanxiangGrammar? = nil,
+        budgetLimit: Int = 96_000,
+        heuristicBudgetLimit: Int = 80_000,
+        exactPinyinMode: Bool = false,
+        isCancelled: () -> Bool = { false },
         table: UnsafeBufferPointer<UInt32>,
         words: UnsafeBufferPointer<UInt64>
     ) -> ([Path], Int) {
+        let activeGrammar: WanxiangGrammar? = (grammar?.isLoaded == true) ? grammar : nil
+        let grammarMissThreshold = (activeGrammar?.configuration.weakCollocationPenalty ?? -24.0) + 0.5
+        let hasPersonalWords = freqSnapshot?.hasWordScores == true
+        let hasPersonalTransitions = predSnapshot.map { !$0.isEmpty } ?? false
+        let personalWordBonus: (String) -> Int = { text in
+            freqSnapshot?.wordBonus(for: text) ?? 0
+        }
+        let personalTransitionBonus: (String, String) -> Int = { prev, next in
+            predSnapshot?.transitionBonus(from: prev, to: next) ?? 0
+        }
+        func sameLetterIDs(_ a: [Letter], _ b: [Letter]) -> Bool {
+            guard a.count == b.count else { return false }
+            for idx in a.indices where a[idx].id != b[idx].id { return false }
+            return true
+        }
         func gain(_ path: Path, _ next: Int, rareReading: Bool = false) -> Int {
             stepGain(table: table, older: path.older, prev: path.last, next: next, rareReading: rareReading)
         }
@@ -1482,7 +1722,7 @@ private struct T9SentenceDecoder {
         // Compare the native reading on the exact same scoring footing as word-lattice paths
         // (including non-overlapping 2-4 char word lexicalBonus + T9C5 1..4-char word-bigram + personal bonuses).
         var contextTrailingWordKey = trailingWordKey(in: context.letters, words: words)
-        if contextTrailingWordKey == 0, context.hasPrecedingText, context.last <= 502 {
+        if contextTrailingWordKey == 0, context.hasPrecedingText, context.last <= 802 {
             contextTrailingWordKey = UInt64(context.last)
         }
         let initialPath = Path(older: context.older, last: context.last, lastWordKey: contextTrailingWordKey)
@@ -1524,108 +1764,192 @@ private struct T9SentenceDecoder {
             words: words
         )
         let baseline = original.score + nativeBonus + nativeParticleBonus + gain(original, 2)
-        let choiceLimit = 44
-        let lookahead = backwardHeuristic(graph, table: table, choiceLimit: choiceLimit)
+        if isCancelled() { return ([], baseline) }
+        let choiceLimit: Int
+        let width: Int
+        let effectiveBudget: Int
+        let effectiveHeuristicBudget: Int
+        if exactPinyinMode {
+            if activeGrammar != nil {
+                choiceLimit = graph.count > 48 ? 12 : (graph.count > 24 ? 14 : 18)
+                width = graph.count > 48 ? 8 : (graph.count > 24 ? 10 : 12)
+                effectiveBudget = max(budgetLimit, 240_000)
+                effectiveHeuristicBudget = max(heuristicBudgetLimit, 160_000)
+            } else {
+                choiceLimit = 36
+                width = 20
+                effectiveBudget = max(budgetLimit, 120_000)
+                effectiveHeuristicBudget = max(heuristicBudgetLimit, 96_000)
+            }
+        } else if graph.count <= 28 {
+            choiceLimit = 44
+            width = 24
+            effectiveBudget = budgetLimit
+            effectiveHeuristicBudget = heuristicBudgetLimit
+        } else if graph.count <= 38 {
+            choiceLimit = 32
+            width = 14
+            effectiveBudget = min(budgetLimit, 52_000)
+            effectiveHeuristicBudget = min(heuristicBudgetLimit, 40_000)
+        } else {
+            choiceLimit = 24
+            width = 8
+            effectiveBudget = min(budgetLimit, 28_000)
+            effectiveHeuristicBudget = min(heuristicBudgetLimit, 24_000)
+        }
+        let lookahead = backwardHeuristic(
+            graph,
+            table: table,
+            choiceLimit: choiceLimit,
+            budgetLimit: effectiveHeuristicBudget,
+            isCancelled: isCancelled
+        )
+        if isCancelled() { return ([], baseline) }
         var beams = Array(repeating: [Path](), count: graph.count + 1)
         beams[0] = [initialPath]
-        let width = 24
         // Bound main-thread work for pathological runs of ambiguous digits.
-        var budget = 96_000
-        for i in graph.indices where !beams[i].isEmpty {
-            // 1. Expand single-character edges.
-            for edge in graph[i] {
-                let limit = min(choiceLimit, edge.choices.count)
-                budget -= limit * beams[i].count
-                guard budget >= 0 else { return ([], baseline) }
-                let endMap = lookahead?.0[edge.end]
-                let endDefault = lookahead?.1[edge.end] ?? 0
-                var paths = beams[edge.end]
-                for letter in edge.choices.prefix(limit) {
-                    let hVal = endMap?[letter.id] ?? endDefault
-                    let isFrequentSingleChar = letter.id <= 502
-                    let nextSingleWordKey: UInt64 = isFrequentSingleChar ? UInt64(letter.id) : 0
-                    for path in beams[i] {
-                        let matches = path.letters.count < native.count && native[path.letters.count].id == letter.id
-                        let phraseBonus = phraseLatticeBonus(context: context.letters, prefix: path.letters, nextID: letter.id, words: words)
-                        let stepGain = gain(path, letter.id, rareReading: letter.isRareReading)
-                        // Also dampen outgoing bigram if the previous character was a rare polyphone reading.
-                        let prevRare = path.letters.last?.isRareReading == true
-                        let effectiveGain = (prevRare && stepGain > 0) ? stepGain / 3 : stepGain
-                        // T9C5: word (2..4 char) -> high-frequency 1-char transition (e.g. 预约->了, 签收->了).
-                        let wordToCharBonus = (isFrequentSingleChar && path.lastWordKey > 4095)
-                            ? wordBigramBonus(path.lastWordKey, nextSingleWordKey, in: words)
-                            : 0
-                        let score = path.score + letter.prior + tuning.charBonus + edge.penalty
-                            + effectiveGain + phraseBonus + wordToCharBonus - (matches ? 0 : 1)
-                        let fScore = score + hVal
-                        if paths.count == width && fScore <= paths[width - 1].fScore { continue }
-                        let position = paths.firstIndex { $0.fScore < fScore } ?? paths.count
-                        paths.insert(
-                            append(path, letter, score, fScore, lastWordKey: nextSingleWordKey, isInitial: edge.isInitial, penalty: edge.penalty),
-                            at: position
-                        )
-                        if paths.count > width { paths.removeLast() }
-                    }
-                }
-                beams[edge.end] = paths
-            }
-            // 2. Expand T9C3/T9C4/T9C5 word-lattice edges (multi-char complete words jump directly across syllables,
-            //    preventing rare-first-character compounds from being pruned by char-level beams and scoring
-            //    1..4 char word-to-word collocations + personal transitions).
-            if i < wordGraph.count && !wordGraph[i].isEmpty {
-                for wEdge in wordGraph[i] {
-                    budget -= beams[i].count
-                    guard budget >= 0 else { return ([], baseline) }
-                    let endMap = lookahead?.0[wEdge.end]
-                    let endDefault = lookahead?.1[wEdge.end] ?? 0
-                    let wordText = String(wEdge.letters.map(\.char))
-                    let userBonus = personalWordBonus(wordText)
-                    let lexicalBonus = (wEdge.tier >= 7 ? (wEdge.tier - tuning.lexicalTierBase) : 0) + userBonus
-                    var paths = beams[wEdge.end]
-                    for path in beams[i] {
-                        var prevWordKey = path.lastWordKey != 0
-                            ? path.lastWordKey
-                            : trailingWordKey(in: path.letters, words: words)
-                        if prevWordKey == 0, let lastChar = path.letters.last, lastChar.id <= 502 {
-                            prevWordKey = UInt64(lastChar.id)
-                        }
-                        let bigramBonus = wordBigramBonus(prevWordKey, wEdge.wordKey, in: words)
-                        let prevCtxText = trailingContextString(for: path)
-                        let personalTrans = prevCtxText.isEmpty ? 0 : personalTransitionBonus(prevCtxText, wordText)
-                        var curr = path
-                        for (charIdx, letter) in wEdge.letters.enumerated() {
-                            let matches = curr.letters.count < native.count && native[curr.letters.count].id == letter.id
-                            let phraseBonus = phraseLatticeBonus(context: context.letters, prefix: curr.letters, nextID: letter.id, words: words)
-                            let rawGain = gain(curr, letter.id, rareReading: letter.isRareReading)
-                            // User-learned personal words (e.g. names/slang) act as cohesive compounds
-                            // so OOV proper names are not drowned out by accidental dictionary collisions.
-                            let stepGain = (userBonus > 0 && charIdx > 0) ? max(24, rawGain) : rawGain
-                            let nextScore = curr.score + letter.prior + tuning.charBonus
-                                + stepGain + phraseBonus - (matches ? 0 : 1)
-                            curr = append(curr, letter, nextScore, nextScore)
-                        }
-                        curr.lastWordKey = wEdge.wordKey
-                        curr.score += lexicalBonus + bigramBonus + personalTrans
-                        let hVal = endMap?[curr.last] ?? endDefault
-                        curr.fScore = curr.score + hVal
-                        if paths.count == width && curr.fScore <= paths[width - 1].fScore { continue }
-                        // Deduplicate identical letter sequences already produced by char-level edges.
-                        if let dupIdx = paths.firstIndex(where: { $0.letters.map(\.id) == curr.letters.map(\.id) }) {
-                            if curr.score > paths[dupIdx].score {
-                                paths.remove(at: dupIdx)
+        var budget = effectiveBudget
+        func runBeamLoop(grammarReader: WanxiangGrammar.Reader?) -> Bool {
+            let hasGrammarReader = grammarReader != nil
+            for i in graph.indices where !beams[i].isEmpty {
+                if isCancelled() { return false }
+                let beamContexts: [String] = hasGrammarReader
+                    ? beams[i].map { trailingContextString(for: $0) }
+                    : []
+                // 1. Expand single-character edges.
+                for edge in graph[i] {
+                    let limit = min(choiceLimit, edge.choices.count)
+                    budget -= limit * beams[i].count
+                    guard budget >= 0 else { return false }
+                    let endMap = lookahead?.0[edge.end]
+                    let endDefault = lookahead?.1[edge.end] ?? 0
+                    let edgeReachesEnd = edge.end == graph.count
+                    var paths = beams[edge.end]
+                    for letter in edge.choices.prefix(limit) {
+                        let hVal = endMap?[letter.id] ?? endDefault
+                        let isFrequentSingleChar = letter.id <= 802
+                        let nextSingleWordKey: UInt64 = isFrequentSingleChar ? UInt64(letter.id) : 0
+                        let letterText = hasGrammarReader ? String(letter.char) : ""
+                        for (beamIdx, path) in beams[i].enumerated() {
+                            let matches = path.letters.count < native.count && native[path.letters.count].id == letter.id
+                            let phraseBonus = phraseLatticeBonus(context: context.letters, prefix: path.letters, nextID: letter.id, words: words)
+                            let stepGain = gain(path, letter.id, rareReading: letter.isRareReading)
+                            // Also dampen outgoing bigram if the previous character was a rare polyphone reading.
+                            let prevRare = path.letters.last?.isRareReading == true
+                            let effectiveGain = (prevRare && stepGain > 0) ? stepGain / 3 : stepGain
+                            // T9C5: word (2..4 char) -> high-frequency 1-char transition (e.g. 预约->了, 签收->了).
+                            let wordToCharBonus = (isFrequentSingleChar && path.lastWordKey > 4095)
+                                ? wordBigramBonus(path.lastWordKey, nextSingleWordKey, in: words)
+                                : 0
+                            let grammarBonus: Int
+                            if let reader = grammarReader {
+                                let gs = reader.score(context: beamContexts[beamIdx], word: letterText, isRear: edgeReachesEnd)
+                                grammarBonus = gs > grammarMissThreshold ? Int((gs + 1.0) * 4.0) : -8
                             } else {
-                                continue
+                                grammarBonus = 0
                             }
+                            let score = path.score + letter.prior + tuning.charBonus + edge.penalty
+                                + effectiveGain + phraseBonus + wordToCharBonus + grammarBonus - (matches ? 0 : 1)
+                            let fScore = score + hVal
+                            if paths.count == width && fScore <= paths[width - 1].fScore { continue }
+                            let position = paths.firstIndex { $0.fScore < fScore } ?? paths.count
+                            paths.insert(
+                                append(path, letter, score, fScore, lastWordKey: nextSingleWordKey, isInitial: edge.isInitial, penalty: edge.penalty),
+                                at: position
+                            )
+                            if paths.count > width { paths.removeLast() }
                         }
-                        let position = paths.firstIndex { $0.fScore < curr.fScore } ?? paths.count
-                        paths.insert(curr, at: position)
-                        if paths.count > width { paths.removeLast() }
                     }
-                    beams[wEdge.end] = paths
+                    beams[edge.end] = paths
                 }
+                // 2. Expand T9C3/T9C4/T9C5 word-lattice edges (multi-char complete words jump directly across syllables,
+                //    preventing rare-first-character compounds from being pruned by char-level beams and scoring
+                //    1..4 char word-to-word collocations + personal transitions).
+                if i < wordGraph.count && !wordGraph[i].isEmpty {
+                    for wEdge in wordGraph[i] {
+                        guard wEdge.end == graph.count || !graph[wEdge.end].isEmpty else { continue }
+                        budget -= beams[i].count
+                        guard budget >= 0 else { return false }
+                        let endMap = lookahead?.0[wEdge.end]
+                        let endDefault = lookahead?.1[wEdge.end] ?? 0
+                        let wEdgeReachesEnd = wEdge.end == graph.count
+                        let wordText = (hasPersonalWords || hasPersonalTransitions || hasGrammarReader)
+                            ? String(wEdge.letters.map(\.char))
+                            : ""
+                        let userBonus = hasPersonalWords ? personalWordBonus(wordText) : 0
+                        let lexicalBonus: Int
+                        if exactPinyinMode {
+                            lexicalBonus = (wEdge.tier >= 5 ? (wEdge.tier - 3) * 2 : 0) + userBonus
+                        } else {
+                            lexicalBonus = (wEdge.tier >= 7 ? (wEdge.tier - tuning.lexicalTierBase) : 0) + userBonus
+                        }
+                        var paths = beams[wEdge.end]
+                        for (beamIdx, path) in beams[i].enumerated() {
+                            var prevWordKey = path.lastWordKey != 0
+                                ? path.lastWordKey
+                                : trailingWordKey(in: path.letters, words: words)
+                            if prevWordKey == 0, let lastChar = path.letters.last, lastChar.id <= 802 {
+                                prevWordKey = UInt64(lastChar.id)
+                            }
+                            let rawBigramBonus = wordBigramBonus(prevWordKey, wEdge.wordKey, in: words)
+                            let bigramBonus = exactPinyinMode ? (rawBigramBonus * 2) : rawBigramBonus
+                            let personalTrans: Int
+                            if hasPersonalTransitions {
+                                let prevCtxText = hasGrammarReader ? beamContexts[beamIdx] : trailingContextString(for: path)
+                                personalTrans = prevCtxText.isEmpty ? 0 : personalTransitionBonus(prevCtxText, wordText)
+                            } else {
+                                personalTrans = 0
+                            }
+                            let grammarBonus: Int
+                            if let reader = grammarReader {
+                                let gs = reader.score(context: beamContexts[beamIdx], word: wordText, isRear: wEdgeReachesEnd)
+                                grammarBonus = gs > grammarMissThreshold ? Int((gs + 2.0) * 6.0) : -16
+                            } else {
+                                grammarBonus = 0
+                            }
+                            var curr = path
+                            for (charIdx, letter) in wEdge.letters.enumerated() {
+                                let matches = curr.letters.count < native.count && native[curr.letters.count].id == letter.id
+                                let phraseBonus = phraseLatticeBonus(context: context.letters, prefix: curr.letters, nextID: letter.id, words: words)
+                                let rawGain = gain(curr, letter.id, rareReading: letter.isRareReading)
+                                // User-learned personal words (e.g. names/slang) act as cohesive compounds
+                                // so OOV proper names are not drowned out by accidental dictionary collisions.
+                                let stepGain = (userBonus > 0 && charIdx > 0) ? max(24, rawGain) : rawGain
+                                let nextScore = curr.score + letter.prior + tuning.charBonus
+                                    + stepGain + phraseBonus - (matches ? 0 : 1)
+                                curr = append(curr, letter, nextScore, nextScore)
+                            }
+                            curr.lastWordKey = wEdge.wordKey
+                            curr.score += lexicalBonus + bigramBonus + personalTrans + grammarBonus
+                            let hVal = endMap?[curr.last] ?? endDefault
+                            curr.fScore = curr.score + hVal
+                            if paths.count == width && curr.fScore <= paths[width - 1].fScore { continue }
+                            // Deduplicate identical letter sequences already produced by char-level edges.
+                            if let dupIdx = paths.firstIndex(where: { sameLetterIDs($0.letters, curr.letters) }) {
+                                if curr.score > paths[dupIdx].score {
+                                    paths.remove(at: dupIdx)
+                                } else {
+                                    continue
+                                }
+                            }
+                            let position = paths.firstIndex { $0.fScore < curr.fScore } ?? paths.count
+                            paths.insert(curr, at: position)
+                            if paths.count > width { paths.removeLast() }
+                        }
+                        beams[wEdge.end] = paths
+                    }
+                }
+                beams[i].removeAll()
             }
-            beams[i].removeAll()
+            return true
         }
+        let completed: Bool
+        if let g = activeGrammar {
+            completed = g.withReader { runBeamLoop(grammarReader: $0) }
+        } else {
+            completed = runBeamLoop(grammarReader: nil)
+        }
+        if !completed { return ([], baseline) }
         let final = beams[graph.count].map { path -> Path in
             var result = path
             let particleBonus = nativeEndsInFrequentCompound ? 0 : sentenceFinalParticleBonus(
@@ -1678,8 +2002,8 @@ private struct T9SentenceDecoder {
         _ candidates: [Candidate],
         context: Context = .sentenceStart,
         precedingText: String = "",
-        personalFrequency: T9PersonalFrequencyStore? = nil,
-        personalPredictions: PersonalPredictionStore? = nil,
+        freqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
+        predSnapshot: PersonalPredictionStore.DecodeSnapshot? = nil,
         matching: (String) -> Bool
     ) -> [Candidate] {
         guard let first = candidates.first,
@@ -1689,8 +2013,8 @@ private struct T9SentenceDecoder {
                 first.text,
                 context: context,
                 precedingText: precedingText,
-                personalFrequency: personalFrequency,
-                personalPredictions: personalPredictions
+                freqSnapshot: freqSnapshot,
+                predSnapshot: predSnapshot
               ) else { return candidates }
 
         let targetLength = first.text.count
@@ -1741,8 +2065,8 @@ private struct T9SentenceDecoder {
                     item.text,
                     context: context,
                     precedingText: precedingText,
-                    personalFrequency: personalFrequency,
-                    personalPredictions: personalPredictions
+                    freqSnapshot: freqSnapshot,
+                    predSnapshot: predSnapshot
                   ) else { continue }
             if score > bestScore {
                 bestScore = score
@@ -1757,16 +2081,16 @@ private struct T9SentenceDecoder {
         return reordered
     }
 
-    private func shortScore(
+    internal func shortScore(
         _ text: String,
         context: Context,
         precedingText: String = "",
-        personalFrequency: T9PersonalFrequencyStore? = nil,
-        personalPredictions: PersonalPredictionStore? = nil
+        freqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
+        predSnapshot: PersonalPredictionStore.DecodeSnapshot? = nil
     ) -> Int? {
-        let personalTrans = precedingText.isEmpty ? 0 : (personalPredictions?.transitionBonus(from: precedingText, to: text) ?? 0)
+        let personalTrans = precedingText.isEmpty ? 0 : (predSnapshot?.transitionBonus(from: precedingText, to: text) ?? 0)
         if text.count == 1, let ch = text.first, let letter = byChar[ch] {
-            let personalChar = personalFrequency?.charBonus(for: ch) ?? 0
+            let personalChar = freqSnapshot?.charBonus(for: ch) ?? 0
             guard context.hasPrecedingText else { return letter.prior + personalChar + personalTrans }
             return data.withUnsafeBytes { bytes in
                 let table = bytes.bindMemory(to: UInt32.self)
@@ -1795,7 +2119,7 @@ private struct T9SentenceDecoder {
                 )
             }
         }()
-        let personalWord = personalFrequency?.wordBonus(for: text) ?? 0
+        let personalWord = freqSnapshot?.wordBonus(for: text) ?? 0
         return base + wordBonus + particleBonus + personalWord + personalTrans
     }
 
@@ -1805,9 +2129,11 @@ private struct T9SentenceDecoder {
         digits: String,
         context: Context = .sentenceStart,
         hasValidFullPrimary: Bool = false,
-        personalFrequency: T9PersonalFrequencyStore? = nil,
-        personalPredictions: PersonalPredictionStore? = nil
+        freqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
+        predSnapshot: PersonalPredictionStore.DecodeSnapshot? = nil,
+        isCancelled: () -> Bool = { false }
     ) -> [Candidate] {
+        guard !isCancelled() else { return candidates }
         let graph = edges(locks: locks, digits: digits, allowInitials: true)
         guard !graph.isEmpty, !graph[0].isEmpty else { return candidates }
         let (final, _) = data.withUnsafeBytes { bytes in
@@ -1818,19 +2144,23 @@ private struct T9SentenceDecoder {
                 digits: digits,
                 charGraph: graph,
                 words: words,
-                personalFrequency: personalFrequency
+                freqSnapshot: freqSnapshot
             )
             return decode(
                 graph,
                 wordGraph: wordGraph,
                 native: [],
                 context: context,
-                personalWordBonus: { personalFrequency?.wordBonus(for: $0) ?? 0 },
-                personalTransitionBonus: { personalPredictions?.transitionBonus(from: $0, to: $1) ?? 0 },
+                freqSnapshot: freqSnapshot,
+                predSnapshot: predSnapshot,
+                budgetLimit: 48_000,
+                heuristicBudgetLimit: 40_000,
+                isCancelled: isCancelled,
                 table: table,
                 words: words
             )
         }
+        guard !isCancelled() else { return candidates }
         guard let best = final.first else { return candidates }
         let nativeScore: Int? = candidates.first.flatMap { cand in
             guard let lm = phraseScore(cand.text, context: context) else { return nil }
@@ -1876,7 +2206,7 @@ private struct T9SentenceDecoder {
         context: Context = .sentenceStart,
         personalWordBonus: (String) -> Int = { _ in 0 }
     ) -> [Candidate] {
-        guard let entries = trailingInitialIndex[digits], !entries.isEmpty else { return candidates }
+        guard let entries = abbreviationIndexes().trailing[digits], !entries.isEmpty else { return candidates }
         let existing = Set(candidates.map(\.text))
         let primary = candidates.first
         let primaryScore = primary.flatMap { phraseScore($0.text, context: context) }
@@ -2145,8 +2475,10 @@ private struct T9SentenceDecoder {
         exactCoversAll: Bool,
         strength: CorrectionStrength,
         context: Context = .sentenceStart,
-        personalWordBonus: (String) -> Int = { _ in 0 }
+        freqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
+        isCancelled: () -> Bool = { false }
     ) -> [Candidate] {
+        let personalWordBonus: (String) -> Int = { freqSnapshot?.wordBonus(for: $0) ?? 0 }
         let primary = candidates.first
         var exactTier = 0
         var exactLM: Int?
@@ -2318,6 +2650,7 @@ private struct T9SentenceDecoder {
 
                 variants.sort { $0.priority > $1.priority }
                 for variant in variants.prefix(4) {
+                    if isCancelled() { return }
                     let graph = edges(locks: locks, digits: variant.digits)
                     guard !graph.isEmpty, !graph[0].isEmpty else { continue }
                     let wordGraph = buildWordEdgesUncached(locks: locks, digits: variant.digits, charGraph: graph, words: words)
@@ -2326,7 +2659,10 @@ private struct T9SentenceDecoder {
                         wordGraph: wordGraph,
                         native: [],
                         context: context,
-                        personalWordBonus: personalWordBonus,
+                        freqSnapshot: freqSnapshot,
+                        budgetLimit: 48_000,
+                        heuristicBudgetLimit: 40_000,
+                        isCancelled: isCancelled,
                         table: table,
                         words: words
                     )
@@ -2419,10 +2755,12 @@ private struct T9SentenceDecoder {
         locks: [T9LockedSegment],
         digits: String,
         context: Context = .sentenceStart,
-        personalFrequency: T9PersonalFrequencyStore? = nil,
-        personalPredictions: PersonalPredictionStore? = nil,
+        freqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
+        predSnapshot: PersonalPredictionStore.DecodeSnapshot? = nil,
+        isCancelled: () -> Bool = { false },
         onFullPaths: (([Candidate]) -> Void)?
     ) -> [Candidate] {
+        guard !isCancelled() else { return candidates }
         let first = candidates[0]
         let native = first.text.compactMap { byChar[$0] }
         let nativeIsKnownPhrase = knownPhrase(native[...])
@@ -2442,11 +2780,9 @@ private struct T9SentenceDecoder {
             }
         }()
         guard native.count == first.text.count, !nativeIsKnownPhrase || nativeAllowsParticleUpgrade else { return candidates }
-        let personalWordBonus: (String) -> Int = { personalFrequency?.wordBonus(for: $0) ?? 0 }
-        let personalTransitionBonus: (String, String) -> Int = { personalPredictions?.transitionBonus(from: $0, to: $1) ?? 0 }
         let locksKey = locks.map(\.pinyin).joined(separator: "'")
         let contextKey = (context.older << 13) ^ context.last
-        let personalVersion = (personalFrequency?.version ?? 0) &* 31 &+ (personalPredictions?.version ?? 0)
+        let personalVersion = (freqSnapshot?.version ?? 0) &* 31 &+ (predSnapshot?.version ?? 0)
         let cacheKey = T9DecodeCache.DecodeKey(
             locksKey: locksKey,
             digits: digits,
@@ -2471,19 +2807,21 @@ private struct T9SentenceDecoder {
                     digits: digits,
                     charGraph: graph,
                     words: words,
-                    personalFrequency: personalFrequency
+                    freqSnapshot: freqSnapshot
                 )
                 return decode(
                     graph,
                     wordGraph: wordGraph,
                     native: native,
                     context: context,
-                    personalWordBonus: personalWordBonus,
-                    personalTransitionBonus: personalTransitionBonus,
+                    freqSnapshot: freqSnapshot,
+                    predSnapshot: predSnapshot,
+                    isCancelled: isCancelled,
                     table: table,
                     words: words
                 )
             }
+            guard !isCancelled() else { return candidates }
             final = computed.0
             baseline = computed.1
             cache.store(cacheKey, value: (final, baseline))

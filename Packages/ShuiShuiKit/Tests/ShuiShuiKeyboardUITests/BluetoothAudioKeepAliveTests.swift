@@ -114,4 +114,78 @@ final class BluetoothAudioKeepAliveTests: XCTestCase {
             )
         )
     }
+
+    func testKeyActivityRecoversWhenEngineStoppedMidTyping() {
+        // Engine stopped while user is actively typing (wasIdle == false):
+        // should throttle within minRecoveryInterval, then sync to heal.
+        let throttled = BluetoothAudioKeepAlivePolicy.keyActivitySyncAction(
+            wasIdle: false,
+            isEngineRunning: false,
+            isInterrupted: false,
+            interruptionAge: nil,
+            sinceLastSync: 0.2
+        )
+        XCTAssertFalse(throttled.shouldSync)
+        XCTAssertFalse(throttled.clearStaleInterruption)
+
+        let recover = BluetoothAudioKeepAlivePolicy.keyActivitySyncAction(
+            wasIdle: false,
+            isEngineRunning: false,
+            isInterrupted: false,
+            interruptionAge: nil,
+            sinceLastSync: BluetoothAudioKeepAlivePolicy.minRecoveryInterval
+        )
+        XCTAssertTrue(recover.shouldSync)
+        XCTAssertFalse(recover.clearStaleInterruption)
+    }
+
+    func testKeyActivityRecoversFromStaleInterruptionWithoutEndedNotification() {
+        let tooEarly = BluetoothAudioKeepAlivePolicy.keyActivitySyncAction(
+            wasIdle: false,
+            isEngineRunning: false,
+            isInterrupted: true,
+            interruptionAge: 0.5,
+            sinceLastSync: 3.0
+        )
+        XCTAssertFalse(tooEarly.shouldSync)
+        XCTAssertFalse(tooEarly.clearStaleInterruption)
+
+        let stale = BluetoothAudioKeepAlivePolicy.keyActivitySyncAction(
+            wasIdle: false,
+            isEngineRunning: false,
+            isInterrupted: true,
+            interruptionAge: BluetoothAudioKeepAlivePolicy.staleInterruptionRetryInterval,
+            sinceLastSync: BluetoothAudioKeepAlivePolicy.staleInterruptionRetryInterval
+        )
+        XCTAssertTrue(stale.shouldSync)
+        XCTAssertTrue(stale.clearStaleInterruption)
+    }
+
+    func testKeyActivityPeriodicHealthCheckWhenRunning() {
+        let healthy = BluetoothAudioKeepAlivePolicy.keyActivitySyncAction(
+            wasIdle: false,
+            isEngineRunning: true,
+            isInterrupted: false,
+            interruptionAge: nil,
+            sinceLastSync: 1.0
+        )
+        XCTAssertFalse(healthy.shouldSync)
+
+        let healthCheck = BluetoothAudioKeepAlivePolicy.keyActivitySyncAction(
+            wasIdle: false,
+            isEngineRunning: true,
+            isInterrupted: false,
+            interruptionAge: nil,
+            sinceLastSync: BluetoothAudioKeepAlivePolicy.activeHealthCheckInterval
+        )
+        XCTAssertTrue(healthCheck.shouldSync)
+    }
+
+    func testKeepAliveCarrierIsNonZeroAndInaudible() {
+        let peak = BluetoothAudioKeepAlivePolicy.keepAliveSample(phase: .pi / 2.0)
+        let trough = BluetoothAudioKeepAlivePolicy.keepAliveSample(phase: 3.0 * .pi / 2.0)
+        XCTAssertGreaterThan(abs(peak), 3.0e-5) // Above 16-bit PCM 1 LSB so DTX does not gate it
+        XCTAssertLessThanOrEqual(abs(peak), 5.0e-5) // Below -86 dBFS (inaudible)
+        XCTAssertEqual(peak, -trough, accuracy: 1.0e-7) // Zero DC offset
+    }
 }

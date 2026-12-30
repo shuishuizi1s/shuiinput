@@ -16,15 +16,34 @@ final class TopBarSelectionView: UIView {
     }
 }
 
+@MainActor
+private final class ModeSwitcherButton: UIButton {
+    var usesPressScale: Bool = false
+
+    override var isHighlighted: Bool {
+        didSet {
+            if oldValue != isHighlighted, usesPressScale {
+                updatePressAppearance(scale: 0.94)
+            }
+        }
+    }
+}
+
 /// Plan-C minimalist white squircle segmented mode switcher (no redundant brand dot).
 @MainActor
 final class ModeSwitcherView: UIView {
     weak var delegate: TopBarViewDelegate?
+    var hitTestEdgeInsets: UIEdgeInsets = .zero
     private let surface = GlassSurfaceView(usesLiveGlass: false)
     private let selection = TopBarSelectionView()
-    private let modes = InputMode.allCases.map { _ in UIButton(type: .custom) }
+    private let modes = InputMode.allCases.map { _ in ModeSwitcherButton(type: .custom) }
     private let dividers = (0..<max(0, InputMode.allCases.count - 1)).map { _ in CALayer() }
     private var currentTheme: KeyboardThemeTokens = .light
+    private var lastEnabledModes: [InputMode] = []
+    private var lastLaidOutBounds: CGRect = .zero
+    private var lastLaidOutSeamless: Bool?
+    private var selectionAnimationGeneration: UInt64 = 0
+    private var isAnimatingSelection: Bool = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -52,8 +71,10 @@ final class ModeSwitcherView: UIView {
 
     func update(mode: InputMode, enabled: [InputMode], theme: KeyboardThemeTokens, animated: Bool = false) {
         let wasSeamless = currentTheme.isSeamlessGrid
+        let enabledChanged = lastEnabledModes != enabled
         let previouslyHadSelection = !selection.isHidden && selection.frame.width > 0
         self.currentTheme = theme
+        self.lastEnabledModes = enabled
         let isSeamless = theme.isSeamlessGrid
 
         surface.isHidden = true
@@ -89,13 +110,18 @@ final class ModeSwitcherView: UIView {
             }
         }
 
-        let buttonFill = theme.controlUnderlay
+        let buttonFill = isSeamless ? theme.controlUnderlay : KeyboardThemeResolver.touchUnderlay
+        backgroundColor = isSeamless ? .clear : KeyboardThemeResolver.touchUnderlay
         let activeColor = UIColor(theme.primaryText)
         let inactiveColor = UIColor(theme.secondaryText)
 
         for (item, button) in zip(InputMode.allCases, modes) {
             button.isHidden = !enabled.contains(item)
             button.backgroundColor = buttonFill
+            button.usesPressScale = !isSeamless
+            if isSeamless {
+                button.layer.sublayerTransform = CATransform3DIdentity
+            }
             button.isEnabled = !button.isHidden
             button.isSelected = !button.isHidden && item == mode
             if isSeamless {
@@ -108,29 +134,44 @@ final class ModeSwitcherView: UIView {
             button.setTitleColor(activeColor, for: .highlighted)
         }
 
-        // Do not leave the indicator pointing at a previous keyboard during a roll.
-        if wasSeamless == isSeamless && bounds.width > 0 {
+        let needsRelayout = enabledChanged || wasSeamless != isSeamless || lastLaidOutBounds != bounds || lastLaidOutSeamless != isSeamless
+        if !needsRelayout && bounds.width > 0 {
             if animated && previouslyHadSelection && !UIAccessibility.isReduceMotionEnabled {
+                selectionAnimationGeneration &+= 1
+                let gen = selectionAnimationGeneration
+                isAnimatingSelection = true
                 UIView.animate(
-                    withDuration: 0.22,
+                    withDuration: 0.14,
                     delay: 0,
-                    usingSpringWithDamping: 0.88,
-                    initialSpringVelocity: 0.3,
+                    usingSpringWithDamping: 0.92,
+                    initialSpringVelocity: 0.6,
                     options: [.allowUserInteraction, .beginFromCurrentState]
                 ) {
                     self.layoutSelection()
+                } completion: { [weak self] _ in
+                    guard let self, self.selectionAnimationGeneration == gen else { return }
+                    self.isAnimatingSelection = false
                 }
             } else {
+                selectionAnimationGeneration &+= 1
+                isAnimatingSelection = false
+                selection.layer.removeAllAnimations()
                 layoutSelection()
             }
+        } else {
+            selectionAnimationGeneration &+= 1
+            isAnimatingSelection = false
+            setNeedsLayout()
         }
-        setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 3.0
         let isSeamless = currentTheme.isSeamlessGrid
+        let geometryChanged = lastLaidOutBounds != bounds || lastLaidOutSeamless != isSeamless
+        lastLaidOutBounds = bounds
+        lastLaidOutSeamless = isSeamless
 
         if !isSeamless {
             let barH: CGFloat = 40
@@ -158,15 +199,24 @@ final class ModeSwitcherView: UIView {
                 scale: scale
             )
         }
-        layoutSelection()
+        if !isAnimatingSelection || geometryChanged {
+            layoutSelection()
+        }
         layoutDividers(visibleModes: visibleModes, scale: scale)
     }
 
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.inset(by: hitTestEdgeInsets).contains(point)
+    }
+
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        let hit = super.hitTest(point, with: event)
-        guard hit === self, bounds.contains(point) else { return hit }
+        guard !isHidden, isUserInteractionEnabled, alpha > 0.01 else { return nil }
+        guard self.point(inside: point, with: event) else { return nil }
+        if let hit = super.hitTest(point, with: event), hit !== self {
+            return hit
+        }
         let visibleModes = modes.filter { !$0.isHidden }
-        return visibleModes.min { abs($0.center.x - point.x) < abs($1.center.x - point.x) } ?? hit
+        return visibleModes.min { abs($0.center.x - point.x) < abs($1.center.x - point.x) } ?? self
     }
 
     private func layoutSelection() {

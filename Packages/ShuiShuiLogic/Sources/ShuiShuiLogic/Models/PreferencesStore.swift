@@ -105,6 +105,7 @@ public final class PreferencesStore {
         static let traditionalChinese = "ss.traditionalChinese"
         static let pinyinAutocorrection = "ss.pinyinAutocorrection"
         static let englishAutocorrection = "ss.englishAutocorrection"
+        static let enableT9TouchCorrection = "ss.enableT9TouchCorrection"
         static let doubleSpacePeriod = "ss.doubleSpacePeriod"
         static let mixedEnglishInput = "ss.mixedEnglishInput"
         static let keyboardHeight = "ss.keyboardHeight"
@@ -116,6 +117,8 @@ public final class PreferencesStore {
         static let accentColorHex = "ss.accentColorHex"
         static let rimeDeployedVersion = "ss.rimeDeployedVersion"
         static let userDictionaryResetGeneration = "ss.userDictionaryResetGeneration"
+        static let offlineLexiconTier = "ss.offlineLexiconTier"
+        static let lexiconPackGeneration = "ss.lexiconPackGeneration"
     }
 
     private let defaults: UserDefaults
@@ -310,6 +313,16 @@ public final class PreferencesStore {
         set { defaults.set(newValue.rawValue, forKey: Key.englishAutocorrection) }
     }
 
+    public var enableT9TouchCorrection: Bool {
+        get { defaults.object(forKey: Key.enableT9TouchCorrection) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Key.enableT9TouchCorrection) }
+    }
+
+    public var effectiveT9CorrectionStrength: CorrectionStrength {
+        guard enableT9TouchCorrection else { return .off }
+        return pinyinCorrectionStrength == .off ? .standard : pinyinCorrectionStrength
+    }
+
     public var doubleSpacePeriod: Bool {
         get { defaults.object(forKey: Key.doubleSpacePeriod) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.doubleSpacePeriod) }
@@ -408,5 +421,22 @@ public final class PreferencesStore {
     public var userDictionaryResetGeneration: Int {
         get { defaults.integer(forKey: Key.userDictionaryResetGeneration) }
         set { defaults.set(newValue, forKey: Key.userDictionaryResetGeneration) }
+    }
+
+    /// Preferred offline lexicon tier on iOS. Defaults to `.full`, which automatically mounts
+    /// the downloaded full pack when installed in the App Group container and falls back to `.lite`
+    /// when absent.
+    public var offlineLexiconTier: OfflineLexiconTier {
+        get {
+            guard let raw = defaults.string(forKey: Key.offlineLexiconTier),
+                  let tier = OfflineLexiconTier(rawValue: raw) else { return .full }
+            return tier
+        }
+        set { defaults.set(newValue.rawValue, forKey: Key.offlineLexiconTier) }
+    }
+
+    public var lexiconPackGeneration: Int {
+        get { defaults.integer(forKey: Key.lexiconPackGeneration) }
+        set { defaults.set(newValue, forKey: Key.lexiconPackGeneration) }
     }
 }

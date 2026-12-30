@@ -40,8 +40,13 @@ for exe in ShuiShuiMac ShuiShuiClipboard; do
 done
 python3 Mac/Config/metadata.py "$out"
 ime="$out/ShuiShuiMac.app/Contents"
-cp -R Resources/RimeData "$ime/Resources/"
-xcrun coremlcompiler compile Packages/ShuiShuiKit/Sources/ShuiShuiKeyboardUI/LanguageModel/ShuiNext.mlmodel "$ime/Resources/"
+if [[ -f Resources/RimeData/wanxiang-lts-zh-hans.gram ]]; then
+  cp Resources/RimeData/wanxiang-lts-zh-hans.gram "$ime/Resources/wanxiang-lts-zh-hans.gram"
+fi
+if [[ -f Resources/Mandarin_full.t9 ]]; then
+  cp Resources/Mandarin_full.t9 "$ime/Resources/Mandarin_full.t9"
+fi
+xcrun coremlcompiler compile Mac/Input/ShuiNext.mlmodel "$ime/Resources/"
 swift Mac/Config/MakeIcon.swift "$ime/Resources/Shui.pdf"
 identity="${SS_IDENTITY:--}"
 codesign --force -s "$identity" "$out/ShuiShuiMac.app"

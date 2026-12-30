@@ -7,7 +7,7 @@ public final class PersonalPredictionStore {
         static let transitions = "ss.local.personalPredictions.v1"
     }
 
-    private struct NextEntry: Codable, Equatable {
+    fileprivate struct NextEntry: Codable, Equatable, Sendable {
         let word: String
         var count: Int
         var lastSeq: Int
@@ -16,6 +16,33 @@ public final class PersonalPredictionStore {
     private struct StoredData: Codable {
         var seq: Int
         var contexts: [String: [NextEntry]]
+    }
+
+    /// Lightweight immutable snapshot for one decode pass (reads UserDefaults at most once,
+    /// then serves pure in-memory lookups off the main thread with zero CFPreferences IPC).
+    public struct DecodeSnapshot: Sendable {
+        public let version: Int
+        fileprivate let contexts: [String: [NextEntry]]
+
+        public var isEmpty: Bool { contexts.isEmpty }
+
+        public func transitionBonus(from previous: String, to next: String) -> Int {
+            guard !contexts.isEmpty, !previous.isEmpty, (1...4).contains(next.count) else { return 0 }
+            let tail = previous.suffix(4)
+            for length in stride(from: tail.count, through: 1, by: -1) {
+                let key = String(tail.suffix(length))
+                guard let entries = contexts[key] else { continue }
+                if let hit = entries.first(where: { $0.word == next }) {
+                    return min(24, 6 + hit.count * 4)
+                }
+            }
+            return 0
+        }
+    }
+
+    public func makeDecodeSnapshot() -> DecodeSnapshot {
+        reloadIfNeeded()
+        return DecodeSnapshot(version: store.seq, contexts: store.contexts)
     }
 
     public static let maxContexts = 1_000

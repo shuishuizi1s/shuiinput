@@ -237,10 +237,12 @@ public final class CandidateDrawerView: UIView, UICollectionViewDataSource, UICo
         if contentH > 0 && offsetY + scrollView.bounds.height > contentH - 44 {
             // Virtual suggestions do not consume Rime indices.
             // A corrected candidate can move from the end of the page to the front.
-            let offset = max(0, (candidates.lazy.map(\.index).max() ?? -1) + 1)
+            let maxIndex = candidates.lazy.map(\.index).max() ?? -1
+            let offset = maxIndex >= 0 ? (maxIndex + 1) : candidates.count
             if let more = delegate?.drawerDidRequestMoreCandidates(currentCount: offset), !more.isEmpty {
-                let existingPinned = pinnedTexts
-                let deduped = existingPinned.isEmpty ? more : more.filter { !existingPinned.contains($0.text) }
+                var existing = pinnedTexts
+                for item in candidates { existing.insert(item.text) }
+                let deduped = more.filter { !existing.contains($0.text) }
                 if !deduped.isEmpty {
                     candidates.append(contentsOf: deduped)
                     collectionView.reloadData()

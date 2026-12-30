@@ -349,16 +349,23 @@ public final class TopBarView: UIView {
 
         // Split actual gaps at their midpoints and extend the outermost
         // button to the toolbar edge. Only the artwork layout varies by theme.
+        let switcherIconMid = (switcher.frame.maxX + icons[0].frame.minX) * 0.5
+        switcher.hitTestEdgeInsets = UIEdgeInsets(
+            top: -switcher.frame.minY - 6,
+            left: -switcher.frame.minX - 8,
+            bottom: switcher.frame.maxY - h - 4,
+            right: switcher.frame.maxX - switcherIconMid
+        )
         for (index, button) in icons.enumerated() {
             let frame = button.frame
             let next = index + 1
             let right = next < icons.count ? (frame.maxX + icons[next].frame.minX) * 0.5 : w + 8
             let left = index > 0
                 ? (icons[index - 1].frame.maxX + frame.minX) * 0.5
-                : max(switcher.frame.maxX, frame.minX - (right - frame.maxX))
+                : switcherIconMid
             button.hitTestEdgeInsets = UIEdgeInsets(
-                top: -frame.minY - 4, left: left - frame.minX,
-                bottom: frame.maxY - h - 2, right: frame.maxX - right
+                top: -frame.minY - 6, left: left - frame.minX,
+                bottom: frame.maxY - h - 4, right: frame.maxX - right
             )
         }
 
@@ -486,7 +493,8 @@ public final class TopBarView: UIView {
         pinnedTexts: Set<String> = [],
         t9PreeditSegments: [T9PreeditSegment] = []
     ) {
-        let modeChanged = currentMode != mode || self.enabledModes != enabledModes
+        let modeChanged = currentMode != mode
+        let enabledModesChanged = self.enabledModes != enabledModes
         let drawerChanged = self.activeDrawer != activeDrawer
         let fontSizeChanged = abs(self.candidateFontSize - candidateFontSize) > 0.01
         let themeChanged = currentTheme != theme
@@ -542,8 +550,8 @@ public final class TopBarView: UIView {
         if themeChanged {
             apply(theme: theme)
         } else {
-            if modeChanged {
-                switcher.update(mode: mode, enabled: enabledModes, theme: theme, animated: animateModeChange)
+            if modeChanged || enabledModesChanged {
+                switcher.update(mode: mode, enabled: enabledModes, theme: theme, animated: animateModeChange && !enabledModesChanged)
             }
             if drawerChanged { updateDrawerButtons(theme: theme) }
         }
@@ -582,7 +590,7 @@ public final class TopBarView: UIView {
             updateFirstCandidateIndicator(animated: false)
         }
 
-        if themeChanged || modeChanged || drawerChanged || wasShowingCandidates != showCandidates || wasShowingUndo != showUndo || wasShowingOTP != showOTP || otpChanged || preeditEmptinessChanged {
+        if themeChanged || enabledModesChanged || drawerChanged || wasShowingCandidates != showCandidates || wasShowingUndo != showUndo || wasShowingOTP != showOTP || otpChanged || preeditEmptinessChanged {
             setNeedsLayout()
         }
 
@@ -999,7 +1007,7 @@ public final class TopBarView: UIView {
         self.currentTheme = theme
         let isSeamless = theme.isSeamlessGrid
 
-        backgroundColor = isSeamless ? UIColor(theme.topBarBackground) : .clear
+        backgroundColor = isSeamless ? UIColor(theme.topBarBackground) : KeyboardThemeResolver.touchUnderlay
         let lineColor = UIColor(theme.hairlineDivider).cgColor
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1363,7 +1371,7 @@ private final class TopBarSquircleButton: UIControl {
             return
         }
 
-        backgroundColor = .clear
+        backgroundColor = KeyboardThemeResolver.touchUnderlay
         glassView.isHidden = true
         selection.isHidden = true
         selection.layer.borderWidth = 0

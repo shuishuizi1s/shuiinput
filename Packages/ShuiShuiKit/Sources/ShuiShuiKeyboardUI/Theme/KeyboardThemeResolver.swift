@@ -20,6 +20,10 @@ extension KeyboardThemeTokens {
 }
 
 public enum KeyboardThemeResolver {
+    /// Visually imperceptible 1% neutral fill used so iOS keyboard extension remote
+    /// hit-testing does not treat transparent inter-key gaps or control padding as dead zones.
+    static let touchUnderlay = UIColor(RGBAColor(hex: 0x808080, alpha: 0.01))
+
     public static func tokens(
         for traitCollection: UITraitCollection,
         style: KeyboardVisualStyle = .nativePrecision,

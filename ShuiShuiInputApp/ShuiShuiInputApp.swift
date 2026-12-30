@@ -1,6 +1,5 @@
 import SwiftUI
 import ShuiShuiLogic
-import ShuiShuiRimeEngine
 
 private final class NotificationDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],

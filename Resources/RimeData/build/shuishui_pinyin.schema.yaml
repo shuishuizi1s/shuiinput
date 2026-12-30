@@ -9,9 +9,14 @@ emoji:
   opencc_config: emoji.json
   option_name: emoji
   tips: none
+symbol:
+  opencc_config: symbol.json
+  option_name: symbol
+  tips: none
 engine:
   filters:
     - "simplifier@emoji"
+    - "simplifier@symbol"
     - "simplifier@traditionalization"
     - uniquifier
   processors:
@@ -69,6 +74,8 @@ switches:
   - name: full_shape
     reset: 0
   - name: emoji
+    reset: 1
+  - name: symbol
     reset: 1
   - name: traditionalization
     reset: 0

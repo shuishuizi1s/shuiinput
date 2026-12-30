@@ -1,0 +1,94 @@
+# 睡睡输入法 26 键全拼长句准确率基准语料
+# 格式: 分类<TAB>期望文本<TAB>带空格拼音<TAB>可选上文
+
+# 1. 日常口语长句
+日常口语长句	我今天下午去北京出差顺便看望一下老朋友	wo jin tian xia wu qu bei jing chu chai shun bian kan wang yi xia lao peng you
+日常口语长句	明天早上八点半在会议室讨论下一个版本的需求	ming tian zao shang ba dian ban zai hui yi shi tao lun xia yi ge ban ben de xu qiu
+日常口语长句	最近天气变得越来越冷出门记得多穿一件外套	zui jin tian qi bian de yue lai yue leng chu men ji de duo chuan yi jian wai tao
+日常口语长句	这家餐厅的火锅味道非常不错下次还要带朋友来吃	zhe jia can ting de huo guo wei dao fei chang bu cuo xia ci hai yao dai peng you lai chi
+日常口语长句	周末如果没有什么特别安排我们就去公园散散步吧	zhou mo ru guo mei you shen me te bie an pai wo men jiu qu gong yuan san san bu ba
+日常口语长句	你把快递地址发给我我待会儿直接帮你下单寄过去	ni ba kuai di di zhi fa gei wo wo dai hui er zhi jie bang ni xia dan ji guo qu
+日常口语长句	刚才在地铁上信号不太好所以一直没有看到你的消息	gang cai zai di tie shang xin hao bu tai hao suo yi yi zhi mei you kan dao ni de xiao xi
+日常口语长句	今天晚上加班可能会晚一点回家你先吃饭不用等我	jin tian wan shang jia ban ke neng hui wan yi dian hui jia ni xian chi fan bu yong deng wo
+日常口语长句	这个周末打算把家里彻底打扫一遍顺便整理一下衣柜	zhe ge zhou mo da suan ba jia li che di da sao yi bian shun bian zheng li yi xia yi gui
+日常口语长句	我刚泡了一杯热咖啡准备开始处理今天的工作邮件	wo gang pao le yi bei re ka fei zhun bei kai shi chu li jin tian de gong zuo you jian
+日常口语长句	别忘了明天是妈妈的生日我们得提前订好蛋糕和鲜花	bie wang le ming tian shi ma ma de sheng ri wo men dei ti qian ding hao dan gao he xian hua
+日常口语长句	刚才下楼拿外卖的时候发现外面已经开始下起小雨了	gang cai xia lou na wai mai de shi hou fa xian wai mian yi jing kai shi xia qi xiao yu le
+日常口语长句	这部电影的剧情反转特别精彩强烈推荐你周末去看看	zhe bu dian ying de ju qing fan zhuan te bie jing cai qiang lie tui jian ni zhou mo qu kan kan
+日常口语长句	最近睡眠质量不太好晚上尽量少看手机早点上床休息	zui jin shui mian zhi liang bu tai hao wan shang jin liang shao kan shou ji zao dian shang chuang xiu xi
+日常口语长句	冰箱里的牛奶快喝完了下班路过超市记得顺便买两盒	bing xiang li de niu nai kuai he wan le xia ban lu guo chao shi ji de shun bian mai liang he
+日常口语长句	今天路上特别堵车我可能要迟到十分钟真不好意思	jin tian lu shang te bie du che wo ke neng yao chi dao shi fen zhong zhen bu hao yi si
+日常口语长句	我已经把客厅空调打开了你回来就能直接凉快一下	wo yi jing ba ke ting kong tiao da kai le ni hui lai jiu neng zhi jie liang kuai yi xia
+日常口语长句	那家咖啡馆的环境很安静非常适合周末带着电脑去写东西	na jia ka fei guan de huan jing hen an jing fei chang shi he zhou mo dai zhe dian nao qu xie dong xi
+日常口语长句	等会儿吃完晚饭我们去楼下散步消消食顺便买点水果	deng hui er chi wan wan fan wo men qu lou xia san bu xiao xiao shi shun bian mai dian shui guo
+日常口语长句	这个季节去云南旅游气候最舒服而且机票也不算太贵	zhe ge ji jie qu yun nan lv you qi hou zui shu fu er qie ji piao ye bu suan tai gui
+
+# 2. 职场与技术长句
+职场与技术长句	我们的项目已经完成了第一阶段的测试预计下周正式上线	wo men de xiang mu yi jing wan cheng le di yi jie duan de ce shi yu ji xia zhou zheng shi shang xian
+职场与技术长句	这段代码中存在一个内存泄漏问题需要仔细排查定位	zhe duan dai ma zhong cun zai yi ge nei cun xie lou wen ti xu yao zi xi pai cha ding wei
+职场与技术长句	请把今天的会议纪要整理好发到项目群里方便大家核对	qing ba jin tian de hui yi ji yao zheng li hao fa dao xiang mu qun li fang bian da jia he dui
+职场与技术长句	人工智能技术正在深刻改变我们的工作和生活方式	ren gong zhi neng ji shu zheng zai shen ke gai bian wo men de gong zuo he sheng huo fang shi
+职场与技术长句	为了提升系统冷启动速度我们决定采用零拷贝内存映射方案	wei le ti sheng xi tong leng qi dong su du wo men jue ding cai yong ling kao bei nei cun ying she fang an
+职场与技术长句	这个接口在高并发场景下响应时间变慢需要优化数据库索引	zhe ge jie kou zai gao bing fa chang jing xia xiang ying shi jian bian man xu yao you hua shu ju ku suo yin
+职场与技术长句	请确认一下本周五下午的产品评审会是否需要提前准备演示文档	qing que ren yi xia ben zhou wu xia wu de chan pin ping shen hui shi fou xu yao ti qian zhun bei yan shi wen dang
+职场与技术长句	经过这轮性能优化后客户端的内存占用和包体大小都明显下降	jing guo zhe lun xing neng you hua hou ke hu duan de nei cun zhan yong he bao ti da xiao dou ming xian xia jiang
+职场与技术长句	建议把核心算法抽成独立模块这样可以同时复用在移动端和桌面端	jian yi ba he xin suan fa chou cheng du li mo kuai zhe yang ke yi tong shi fu yong zai yi dong duan he zhuo mian duan
+职场与技术长句	今天上午把所有单元测试和回归用例都跑了一遍全部通过	jin tian shang wu ba suo you dan yuan ce shi he hui gui yong li dou pao le yi bian quan bu tong guo
+职场与技术长句	客户端崩溃日志显示问题主要集中在后台切换和内存告警阶段	ke hu duan beng kui ri zhi xian shi wen ti zhu yao ji zhong zai hou tai qie huan he nei cun gao jing jie duan
+职场与技术长句	我们需要建立一套自动化基准评测体系来量化每次模型升级的收益	wo men xu yao jian li yi tao zi dong hua ji zhun ping ce ti xi lai liang hua mei ci mo xing sheng ji de shou yi
+职场与技术长句	如果用户没有开启完全访问权限所有候选计算都必须在本地离线完成	ru guo yong hu mei you kai qi wan quan fang wen quan xian suo you hou xuan ji suan dou bi xu zai ben di li xian wan cheng
+职场与技术长句	请把最新版的架构设计文档同步更新避免团队成员看到过期信息	qing ba zui xin ban de jia gou she ji wen dang tong bu geng xin bi mian tuan dui cheng yuan kan dao guo qi xin xi
+职场与技术长句	这次重构虽然改动面比较大但彻底消除了历史遗留的跨模块耦合	zhe ci chong gou sui ran gai dong mian bi jiao da dan che di xiao chu le li shi yi liu de kua mo kuai ou he
+职场与技术长句	服务器监控显示昨晚流量高峰期间一切稳定没有出现异常报错	fu wu qi jian kong xian shi zuo wan liu liang gao feng qi jian yi qie wen ding mei you chu xian yi chang bao cuo
+职场与技术长句	请协助排查一下为什么测试环境打包出来的安装包体积突然变大了	qing xie zhu pai cha yi xia wei shen me ce shi huan jing da bao chu lai de an zhuang bao ti ji tu ran bian da le
+职场与技术长句	我们已经跟客户沟通好了新版合同条款将于下周一正式签署	wo men yi jing gen ke hu gou tong hao le xin ban he tong tiao kuan jiang yu xia zhou yi zheng shi qian shu
+职场与技术长句	这个功能虽然看起来很简单但在弱网环境下需要做好超时重试机制	zhe ge gong neng sui ran kan qi lai hen jian dan dan zai ruo wang huan jing xia xu yao zuo hao chao shi chong shi ji zhi
+职场与技术长句	输入法的候选排序不仅要看词频还要充分结合上下文语境信息	shu ru fa de hou xuan pai xu bu jin yao kan ci pin hai yao chong fen jie he shang xia wen yu jing xin xi
+
+# 3. 新闻与书面语长句
+新闻与书面语长句	科学技术是第一生产力创新是引领发展的第一动力	ke xue ji shu shi di yi sheng chan li chuang xin shi yin ling fa zhan de di yi dong li
+新闻与书面语长句	近年来新能源汽车产销量持续攀升产业链配套日益完善	jin nian lai xin neng yuan qi che chan xiao liang chi xu pan sheng chan ye lian pei tao ri yi wan shan
+新闻与书面语长句	气象部门今天上午发布暴雨蓝色预警提醒市民注意出行安全	qi xiang bu men jin tian shang wu fa bu bao yu lan se yu jing ti xing shi min zhu yi chu xing an quan
+新闻与书面语长句	随着数字经济快速发展人工智能在医疗和教育领域的应用越来越广泛	sui zhe shu zi jing ji kuai su fa zhan ren gong zhi neng zai yi liao he jiao yu ling yu de ying yong yue lai yue guang fan
+新闻与书面语长句	各地积极推进城市更新改造不断提升居民的生活品质和幸福感	ge di ji ji tui jin cheng shi geng xin gai zao bu duan ti sheng ju min de sheng huo pin zhi he xing fu gan
+新闻与书面语长句	保护生态环境就是保护生产力改善生态环境就是发展生产力	bao hu sheng tai huan jing jiu shi bao hu sheng chan li gai shan sheng tai huan jing jiu shi fa zhan sheng chan li
+新闻与书面语长句	本次国际博览会吸引了来自全球多个国家和地区的知名企业参展	ben ci guo ji bo lan hui xi yin le lai zi quan qiu duo ge guo jia he di qu de zhi ming qi ye can zhan
+新闻与书面语长句	专家建议老年人保持规律作息合理膳食并坚持适度体育锻炼	zhuan jia jian yi lao nian ren bao chi gui lv zuo xi he li shan shi bing jian chi shi du ti yu duan lian
+新闻与书面语长句	铁路部门将在国庆假期期间增开多趟临时旅客列车保障运力充足	tie lu bu men jiang zai guo qing jia qi qi jian zeng kai duo tang lin shi lv ke lie che bao zhang yun li chong zu
+新闻与书面语长句	加强个人隐私保护和数据安全管理已经成为行业共识	jia qiang ge ren yin si bao hu he shu ju an quan guan li yi jing cheng wei hang ye gong shi
+新闻与书面语长句	科研团队在量子计算和芯片制造领域取得了新的重要突破	ke yan tuan dui zai liang zi ji suan he xin pian zhi zao ling yu qu de le xin de zhong yao tu po
+新闻与书面语长句	传统文化与现代创意的深度融合让越来越多年轻人爱上博物馆	chuan tong wen hua yu xian dai chuang yi de shen du rong he rang yue lai yue duo nian qing ren ai shang bo wu guan
+新闻与书面语长句	金融监管机构持续完善风险防控体系守住不发生系统性风险的底线	jin rong jian guan ji gou chi xu wan shan feng xian fang kong ti xi shou zhu bu fa sheng xi tong xing feng xian de di xian
+新闻与书面语长句	高校应进一步深化产教融合培养更多具备实践能力的复合型人才	gao xiao ying jin yi bu shen hua chan jiao rong he pei yang geng duo ju bei shi jian neng li de fu he xing ren cai
+新闻与书面语长句	今年以来消费市场稳步回暖文旅和餐饮等服务消费表现尤为亮眼	jin nian yi lai xiao fei shi chang wen bu hui nuan wen lv he can yin deng fu wu xiao fei biao xian you wei liang yan
+
+# 4. 出行与生活服务长句
+出行与生活服务长句	请帮我查询一下从上海到深圳的高铁时刻表和票价信息	qing bang wo cha xun yi xia cong shang hai dao shen zhen de gao tie shi ke biao he piao jia xin xi
+出行与生活服务长句	我的信用卡账单已经出来了记得在还款日之前把欠款还清	wo de xin yong ka zhang dan yi jing chu lai le ji de zai huan kuan ri zhi qian ba qian kuan huan qing
+出行与生活服务长句	明天早上的航班比较早建议提前两个小时到达机场办理值机	ming tian zao shang de hang ban bi jiao zao jian yi ti qian liang ge xiao shi dao da ji chang ban li zhi ji
+出行与生活服务长句	我已经预约了本周六上午的体检记得前一天晚上十点后不要进食	wo yi jing yu yue le ben zhou liu shang wu de ti jian ji de qian yi tian wan shang shi dian hou bu yao jin shi
+出行与生活服务长句	快递小哥刚才打电话说包裹已经放在小区门口的丰巢快递柜里了	kuai di xiao ge gang cai da dian hua shuo bao guo yi jing fang zai xiao qu men kou de feng chao kuai di gui li le
+出行与生活服务长句	这家酒店距离地铁站很近步行五分钟就能到达而且包含免费早餐	zhe jia jiu dian ju li di tie zhan hen jin bu xing wu fen zhong jiu neng dao da er qie bao han mian fei zao can
+出行与生活服务长句	请问办理护照换发需要携带身份证原件和旧护照吗	qing wen ban li hu zhao huan fa xu yao xie dai shen fen zheng yuan jian he jiu hu zhao ma
+出行与生活服务长句	手机话费余额不足请尽快充值以免影响正常接打电话和上网	shou ji hua fei yu e bu zu qing jin kuai chong zhi yi mian ying xiang zheng chang jie da dian hua he shang wang
+出行与生活服务长句	刚刚在手机银行上完成了水电燃气费的自动代扣签约业务	gang gang zai shou ji yin hang shang wan cheng le shui dian ran qi fei de zi dong dai kou qian yue ye wu
+出行与生活服务长句	如果想退改签机票建议直接在航空公司官方应用上操作手续费更透明	ru guo xiang tui gai qian ji piao jian yi zhi jie zai hang kong gong si guan fang ying yong shang cao zuo shou xu fei geng tou ming
+出行与生活服务长句	周末去医院看牙需要提前在公众号上挂号现场一般没有号源	zhou mo qu yi yuan kan ya xu yao ti qian zai gong zhong hao shang gua hao xian chang yi ban mei you hao yuan
+出行与生活服务长句	新能源汽车在高速服务区充电高峰期可能需要排队等待半小时左右	xin neng yuan qi che zai gao su fu wu qu chong dian gao feng qi ke neng xu yao pai dui deng dai ban xiao shi zuo you
+
+# 5. 同音易混与强搭配长句
+同音易混与强搭配长句	他在公司负责视频剪辑和平面设计平时工作节奏非常紧凑	ta zai gong si fu ze shi pin jian ji he ping mian she ji ping shi gong zuo jie zou fei chang jin cou
+同音易混与强搭配长句	这篇文章逻辑清晰论据充分读起来让人深受启发	zhe pian wen zhang luo ji qing xi lun ju chong fen du qi lai rang ren shen shou qi fa
+同音易混与强搭配长句	做事情要一步一个脚印千万不要急于求成半途而废	zuo shi qing yao yi bu yi ge jiao yin qian wan bu yao ji yu qiu cheng ban tu er fei
+同音易混与强搭配长句	世上无难事只怕有心人只要坚持不懈就一定能看到成效	shi shang wu nan shi zhi pa you xin ren zhi yao jian chi bu xie jiu yi ding neng kan dao cheng xiao
+同音易混与强搭配长句	他在这次比赛中沉着冷静发挥出色最终夺得了冠军奖杯	ta zai zhe ci bi sai zhong chen zhuo leng jing fa hui chu se zui zhong duo de le guan jun jiang bei
+同音易混与强搭配长句	我们需要在保证产品质量的前提下尽可能压缩生产成本	wo men xu yao zai bao zheng chan pin zhi liang de qian ti xia jin ke neng ya suo sheng chan cheng ben
+同音易混与强搭配长句	经过反复沟通协调双方终于就合作细节达成了一致意见	jing guo fan fu gou tong xie tiao shuang fang zhong yu jiu he zuo xi jie da cheng le yi zhi yi jian
+同音易混与强搭配长句	这个方案既有前瞻性又具备很强的可操作性值得重点推进	zhe ge fang an ji you qian zhan xing you ju bei hen qiang de ke cao zuo xing zhi de zhong dian tui jin
+同音易混与强搭配长句	面对突如其来的挑战团队成员团结协作迅速化解了危机	mian dui tu ru qi lai de tiao zhan tuan dui cheng yuan tuan jie xie zuo xun su hua jie le wei ji
+同音易混与强搭配长句	保持良好的学习习惯和独立思考能力会让你受益终身	bao chi liang hao de xue xi xi guan he du li si kao neng li hui rang ni shou yi zhong shen
+同音易混与强搭配长句	这款键盘的手感非常清脆回弹迅速长时间打字也不觉得累	zhe kuan jian pan de shou gan fei chang qing cui hui tan xun su chang shi jian da zi ye bu jue de lei
+同音易混与强搭配长句	睡睡输入法在本地离线模式下依然保持流畅跟手的输入体验	shui shui shu ru fa zai ben di li xian mo shi xia yi ran bao chi liu chang gen shou de shu ru ti yan
+同音易混与强搭配长句	遇到问题不要慌张先冷静分析原因再一步步寻找解决办法	yu dao wen ti bu yao huang zhang xian leng jing fen xi yuan yin zai yi bu bu xun zhao jie jue ban fa
+同音易混与强搭配长句	图书馆里安静得连一根针掉在地上都能听得清清楚楚	tu shu guan li an jing de lian yi gen zhen diao zai di shang dou neng ting de qing qing chu chu
+同音易混与强搭配长句	春天到了公园里的樱花和桃花竞相开放吸引了大批游客前来拍照	chun tian dao le gong yuan li de ying hua he tao hua jing xiang kai fang xi yin le da pi you ke qian lai pai zhao

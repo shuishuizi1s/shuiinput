@@ -67,6 +67,10 @@ public enum PanelTransitionVector: Equatable {
 final class PanelTransitionAnimator {
     private static let animationKey = "com.shuishui.panelTransition"
 
+    static func requiresOutgoingSnapshot(for style: PanelTransitionStyle) -> Bool {
+        style == .spatialSlide
+    }
+
     private var transitionGeneration: UInt64 = 0
     private var outgoingSnapshot: UIView?
     private var animatedLayers: [CALayer] = []
@@ -166,39 +170,31 @@ final class PanelTransitionAnimator {
         vector: PanelTransitionVector,
         generation: UInt64
     ) {
+        outgoing?.removeFromSuperview()
+        if outgoingSnapshot === outgoing {
+            outgoingSnapshot = nil
+        }
+
         let dx: CGFloat
         let dy: CGFloat
         switch vector {
-        case .horizontal(let dir): dx = dir * 16; dy = 0
-        case .fromTop: dx = 0; dy = -12
-        case .toTop: dx = 0; dy = 12
-        case .fromBottom: dx = 0; dy = 12
-        case .toBottom: dx = 0; dy = -12
+        case .horizontal(let dir): dx = dir * 10; dy = 0
+        case .fromTop: dx = 0; dy = -8
+        case .toTop: dx = 0; dy = 8
+        case .fromBottom: dx = 0; dy = 8
+        case .toBottom: dx = 0; dy = -8
         }
 
-        let exitDuration: TimeInterval = outgoing == nil ? 0 : 0.045
-        if let outgoing {
-            let outTransform = CATransform3DScale(CATransform3DMakeTranslation(-dx * 0.45, -dy * 0.45, 0), 0.985, 0.985, 1)
-            animateOutgoing(
-                outgoing,
-                toTransform: outTransform,
-                duration: exitDuration,
-                timing: CAMediaTimingFunction(name: .easeOut),
-                fadeOut: true,
-                generation: generation
-            )
-        }
-
-        let inTransform = CATransform3DScale(CATransform3DMakeTranslation(dx, dy, 0), 0.985, 0.985, 1)
+        let inTransform = CATransform3DScale(CATransform3DMakeTranslation(dx, dy, 0), 0.992, 0.992, 1)
         let inSpring = makeSpringGroup(
             fromTransform: inTransform,
             toTransform: CATransform3DIdentity,
-            fromOpacity: 0,
+            fromOpacity: 0.72,
             toOpacity: 1,
-            stiffness: 480,
-            damping: 38,
-            duration: 0.17,
-            delay: max(0, exitDuration - 0.005),
+            stiffness: 620,
+            damping: 42,
+            duration: 0.12,
+            delay: 0,
             on: incoming.layer
         )
         add(inSpring, to: incoming.layer)
@@ -237,8 +233,8 @@ final class PanelTransitionAnimator {
             outEnd = CATransform3DMakeTranslation(0, h, 0)
         }
 
-        let timing = CAMediaTimingFunction(controlPoints: 0.24, 1.0, 0.34, 1.0)
-        let duration: TimeInterval = 0.20
+        let timing = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.32, 1.0)
+        let duration: TimeInterval = 0.15
 
         let inGroup = makeCubicGroup(
             fromTransform: inStart,
@@ -265,28 +261,20 @@ final class PanelTransitionAnimator {
     // MARK: - 3. Depth Morph (景深折叠)
 
     private func runDepthMorph(outgoing: UIView?, incoming: UIView, generation: UInt64) {
-        let timing = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-        let exitDuration: TimeInterval = outgoing == nil ? 0 : 0.05
-
-        if let outgoing {
-            animateOutgoing(
-                outgoing,
-                toTransform: CATransform3DMakeScale(0.96, 0.96, 1),
-                duration: exitDuration,
-                timing: CAMediaTimingFunction(name: .easeOut),
-                fadeOut: true,
-                generation: generation
-            )
+        outgoing?.removeFromSuperview()
+        if outgoingSnapshot === outgoing {
+            outgoingSnapshot = nil
         }
 
+        let timing = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
         let inGroup = makeCubicGroup(
-            fromTransform: CATransform3DMakeScale(1.028, 1.028, 1),
+            fromTransform: CATransform3DMakeScale(1.018, 1.018, 1),
             toTransform: CATransform3DIdentity,
-            fromOpacity: 0,
+            fromOpacity: 0.72,
             toOpacity: 1,
             timing: timing,
-            duration: 0.16,
-            delay: max(0, exitDuration - 0.005),
+            duration: 0.12,
+            delay: 0,
             on: incoming.layer
         )
         add(inGroup, to: incoming.layer)
@@ -300,37 +288,29 @@ final class PanelTransitionAnimator {
         vector: PanelTransitionVector,
         generation: UInt64
     ) {
-        let exitDuration: TimeInterval = outgoing == nil ? 0 : 0.04
-        if let outgoing {
-            animateOutgoing(
-                outgoing,
-                toTransform: CATransform3DMakeScale(0.985, 0.985, 1),
-                duration: exitDuration,
-                timing: CAMediaTimingFunction(name: .easeOut),
-                fadeOut: true,
-                generation: generation
-            )
+        outgoing?.removeFromSuperview()
+        if outgoingSnapshot === outgoing {
+            outgoingSnapshot = nil
         }
 
         let rows = collectVisualRows(in: incoming)
         let fromTop = (vector == .fromTop || vector == .toBottom)
         let orderedRows = fromTop ? rows : rows.reversed()
-        let yOffset: CGFloat = fromTop ? -8 : 8
-        let baseDelay: TimeInterval = max(0, exitDuration - 0.005)
-        let stepDelay: TimeInterval = 0.014
-        let rowDuration: TimeInterval = 0.145
+        let yOffset: CGFloat = fromTop ? -6 : 6
+        let stepDelay: TimeInterval = 0.010
+        let rowDuration: TimeInterval = 0.11
         let timing = CAMediaTimingFunction(controlPoints: 0.20, 1.0, 0.32, 1.0)
-        let startTransform = CATransform3DScale(CATransform3DMakeTranslation(0, yOffset, 0), 0.985, 0.985, 1)
+        let startTransform = CATransform3DScale(CATransform3DMakeTranslation(0, yOffset, 0), 0.99, 0.99, 1)
 
         if orderedRows.isEmpty {
             let fallback = makeCubicGroup(
                 fromTransform: startTransform,
                 toTransform: CATransform3DIdentity,
-                fromOpacity: 0,
+                fromOpacity: 0.72,
                 toOpacity: 1,
                 timing: timing,
                 duration: rowDuration,
-                delay: baseDelay,
+                delay: 0,
                 on: incoming.layer
             )
             add(fallback, to: incoming.layer)
@@ -338,12 +318,12 @@ final class PanelTransitionAnimator {
         }
 
         for (rowIndex, rowViews) in orderedRows.enumerated() {
-            let delay = baseDelay + TimeInterval(rowIndex) * stepDelay
+            let delay = TimeInterval(rowIndex) * stepDelay
             for view in rowViews {
                 let group = makeCubicGroup(
                     fromTransform: startTransform,
                     toTransform: CATransform3DIdentity,
-                    fromOpacity: 0,
+                    fromOpacity: 0.72,
                     toOpacity: 1,
                     timing: timing,
                     duration: rowDuration,

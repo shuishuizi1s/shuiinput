@@ -66,11 +66,11 @@ Mac 版首次使用默认选择全拼，关闭选词联想及中英文纠错，�
 - 自动收录默认关闭。开启后当前和后续收录的内容可能传给配对设备，验证码按普通文本保存和同步。Mac 会跳过部分明确标为机密或临时的条目，不能识别全部敏感内容。复制密码、密钥前请暂停。iOS 配对密钥放在钥匙串，Mac 配对密钥以仅当前用户可读权限（`0600`）保存在 `~/Library/Application Support/ShuiShuiInput/pairing.key`（避免临时签名更新时反复触发钥匙串授权弹窗）；本地历史由 SQLite 和图片文件保存，未另做应用层加密。
 - 默认保留 200 条普通记录，可选 30、100、200、500、1000 条。置顶不计入上限。“清空”保留置顶。删除、清空、调整上限仅作用于本机，删除标记防止同一事件重现。再次复制相同内容可作为新事件收录。旧版历史和暂停期间手动收录的内容仅本地保留。
 - 文本和链接上限 256 KiB，图片上限 32 MiB。键盘扩展超过 6 MiB 的图片请到主应用收录或复制。历史先传缩略图，原图按需拉取。若原图未缓存且源设备不在线，可先复制预览图。
-- Mac 数据在 `~/Library/Application Support/ShuiShuiInput/` 下，Rime 与 History 分开。移除时先在两端暂停并解除配对，从系统输入源移除睡睡，退出剪贴板，再移走上面两款应用。移走应用不会自动删除本地数据或远端副本。
+- Mac 数据在 `~/Library/Application Support/ShuiShuiInput/` 下，用户词典（`UserDict/userdict.sqlite`）与剪贴板历史（`History`）分开。移除时先在两端暂停并解除配对，从系统输入源移除睡睡，退出剪贴板，再移走上面两款应用。移走应用不会自动删除本地数据或远端副本。
 
 ## 源码构建
 
-在仓库根目录运行，需 Xcode 与 Python 3。macOS 直接静态链接仓库内的 `Frameworks/librime.xcframework`（`macos-arm64_x86_64`，librime 1.18.0 + `octagram`），构建与运行均不再依赖本机安装 Squirrel。
+在仓库根目录运行，需 Xcode 与 Python 3。macOS 端已彻底剥离 `librime` / C++ / LevelDB，完全由纯 Swift `StandaloneChineseEngine` + 零拷贝 `mmap` 万象语法模型（`wanxiang-lts-zh-hans.gram`）与 `Mandarin_full.t9` 驱动，支持全拼、小鹤/自然码/微软/搜狗双拼、纯 86 五笔及 `z` 键反查，构建与运行均无需任何第三方二进制框架。
 
 ```bash
 swift test --package-path Packages/ShuiShuiLogic -j 4

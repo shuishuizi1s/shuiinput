@@ -1,6 +1,6 @@
 # 睡睡输入法 · Antigravity 开发交接
 
-更新于 2026-12-28。项目目录为 `/Volumes/数据/shaninput`，用 Antigravity 打开整个目录。睡睡输入法面向 iOS 17 及以上，宿主 App 用 SwiftUI，键盘扩展用 UIKit，中文输入由 Rime 驱动。
+更新于 2026-12-30。项目目录为 `/Volumes/数据/shaninput`，用 Antigravity 打开整个目录。睡睡输入法面向 iOS 17 及以上与 macOS 14 及以上，iOS 宿主 App 用 SwiftUI、键盘扩展用 UIKit；**iOS 与 macOS 端全部中文输入**（九宫格、26 键全拼及纠错、四种双拼、纯 86 五笔及 `z` 键反查、Emoji/符号与繁体）已统一由纯 Swift 独立引擎 `StandaloneChineseEngine` + `T9StandaloneEngine` + 零拷贝 `mmap` 万象语法模型 `WanxiangGrammar` 驱动，彻底移除 Apple 平台对 `librime`、`ShuiShuiRimeObjC`、`ShuiShuiRimeEngine`、`LevelDB` 与 `RimeDataIOS` 的依赖。
 
 ## 1. 接手先看
 
@@ -41,13 +41,13 @@
 | [宿主 App](ShuiShuiInputApp/) | `ContentView.swift` 管理启动、词库状态、方案启停、试打和短语。`SettingsView.swift` 管理本地纠错、候选来源、联想与授权。九宫格、全拼、英文、五笔至少保留一个启用。 |
 | [键盘入口](ShuiShuiKeyboard/KeyboardViewController.swift) | 向根视图传入文本代理和完全访问权限，处理键盘高度、显示隐藏和内存告警。在 `viewDidAppear` 后预热引擎。 |
 | [ShuiShuiKeyboardUI](Packages/ShuiShuiKit/Sources/ShuiShuiKeyboardUI/) | UIKit 键盘。根视图调度输入、候选与上屏。`Views/` 包括顶栏、侧栏、键帽和玻璃效果，`Drawers/` 放抽屉，`LanguageModel/` 放 Core ML 模型及推理代码。 |
-| [ShuiShuiLogic](Packages/ShuiShuiLogic/Sources/ShuiShuiLogic/) | 保持独立于 UIKit 和 SwiftUI。含偏好、布局、手势、纠错、九宫格解码和本地联想。可在 macOS 单独测试。 |
-| [Rime 引擎](Packages/ShuiShuiKit/Sources/ShuiShuiRimeEngine/) | `RimeDataProvisioner` 部署资源，`RimeEngineAdapter` 管理会话和候选。相邻的 [SSRimeBridge.m](Packages/ShuiShuiKit/Sources/ShuiShuiRimeObjC/SSRimeBridge.m) 只封装 librime C API。重排候选时保留原始 Rime 索引。 |
+| [ShuiShuiLogic](Packages/ShuiShuiLogic/Sources/ShuiShuiLogic/) | 保持独立于 UIKit 和 SwiftUI。含偏好、布局、手势、纠错、独立中文主引擎（`StandaloneChineseEngine`、`Pinyin26Decoder`、`T9SentenceDecoder`、`T9StandaloneEngine`、`DoublePinyinTranslator`、`Wubi86Table`、`WanxiangGrammar`，依赖 `Mandarin.t9` / `Mandarin_full.t9` + `MandarinExtraChars.txt` + `EmojiSymbolMap.txt` + `Wubi86.txt` + 可选 `wanxiang-lts-zh-hans.gram`）、macOS SQLite 用户词典（`UserDictionaryStore`）和本地联想。可在 macOS 单独测试。 |
+| [Mac 原生输入法](Mac/Input/) | 基于 `InputMethodKit` 与纯 Swift `StandaloneChineseEngine`，默认零拷贝挂载 `Mandarin_full.t9` 与完整 366 MB `wanxiang-lts-zh-hans.gram`，支持全拼、四种双拼、五笔 86（含四码自动上屏开关与 `z` 键反查）及可选 `ShuiNext.mlmodel` 端侧 AI。 |
 | [联网模块](Packages/ShuiShuiLogic/Sources/ShuiShuiCloudSuggestions/) | `CloudSuggestionSession.swift` 管理请求和过期结果。只有 `BaiduSuggestionClient.swift` 发起网络请求。 |
 
 ### 隐私与内存
 
-- 新安装的“中文候选”和“选词后联想”均默认本地，两项独立设置。端侧 AI 使用内置 `ShuiNext.mlmodel`，内存紧张或模型不可用时回到本地。全拼和英文纠错可独立选择关闭、保守、标准、增强，默认标准。
+- 新安装的“中文候选”和“选词后联想”均默认本地，两项独立设置。iOS 端已移除 Core ML 端侧 AI（仅保留本地与可选联网，老配置中的端侧 AI 自动回退本地）；`ShuiNext.mlmodel` 仅保留在 `Mac/Input/` 供 macOS 端使用。全拼和英文纠错可独立选择关闭、保守、标准、增强，默认标准。
 - 云拼音与联网联想分别需要用户确认和系统“允许完全访问”。云拼音只发当前编码的 4 至 64 个小写字母，联网联想只发刚选中的 1 至 8 个汉字。不得附带文档上下文、剪贴板或记录查询。英文不触发上述请求。换输入框、删除、收起键盘后检查旧结果不会回填。
 - 保持键盘扩展纯 UIKit，使用 `fullMaintenanceOnStart: false`，禁止在扩展内全量编译词库；剪贴板局域网/iCloud 同步与后台轮询仅在主 App 运行，键盘扩展仅在打开剪贴板抽屉时轻量读取本机历史并在关闭时释放。收到内存告警时释放抽屉、模型、T9/中英混输索引及 Rime 会话。项目目标为常驻低于 35 MB、连续试打 5 分钟峰值低于 40 MB。真机用 Instruments 附加到 `ShuiShuiKeyboard` 测量。
 
@@ -93,9 +93,9 @@ xcodebuild -project ShuiShuiInput.xcodeproj -scheme ShuiShuiInputApp \
 
 ## 5. 词库维护与待确认事项
 
-- **词库部署版本为 `2026.1.10`**，以 [RimeDataProvisioner.swift](Packages/ShuiShuiKit/Sources/ShuiShuiRimeEngine/RimeDataProvisioner.swift) 为准。当前 iOS 与 macOS 统一使用单一静态 `Frameworks/librime.xcframework`（librime 1.18.0，内置 `librime-octagram` 与 OpenCC），但两平台词库已分离：
-  - **iOS 专用包 [Resources/RimeDataIOS/](Resources/RimeDataIOS/)（约 73 MB）**：内置 Rime 官方简体词级八股文语法模型 `zh-hans-t-essay-bgw.gram`（39 MB，部署时以 symlink 指向只读包内文件 `mmap` 加载），保留全拼（含保守/邻键纠错）、九宫格、纯 86 五笔与 OpenCC Emoji/简繁配置；拼音词库由 `8105` + `base` + `ext` + `others` + 自定义口语词预编译（`shuishui_pinyin.table.bin` 约 28 MB），且包内不含 `.dict.yaml` 源文本。
-  - **macOS 完整包 [Resources/RimeData/](Resources/RimeData/)**：保留全量雾凇词库、万象语法模型 `wanxiang-lts-zh-hans.gram`（部署时以 symlink 指向只读包内文件）以及小鹤/自然码/微软/搜狗四种双拼方案。
-  扩展从父 App 包读取词库并写入各自私有的 `Application Support/Rime`（升级版本时自动清理旧共享数据与预编译产物并保留 `*.userdb`，不在 App Group 共享容器内持有 LevelDB 文件锁，避免截屏或挂起时触发 RunningBoard `0xdead10cc`）。
-- **更新词库或规则时**，用匹配版本的 librime 重新部署，替换 `build/*.bin` 与 `build/*.yaml`，递增 `currentBundleVersion`，再用空白用户目录验证。改拼音词条后运行 `python3 Scripts/generate_predictions.py`，并按 [开发文档](DEVELOPMENT.md) 第 4 节检查是否需重建 `Mandarin.t9`。英文索引和模型重建分别见第 4.3、5.3 节。普通构建无需训练模型。
-- **后续备选工作**包括固化宿主机 Rime 预编译脚本、用户词库与短语离线导入导出、根据实测调整热区。引入或更新词库、模型和二进制依赖时，同步核对 [第三方许可](THIRD_PARTY_LICENSES.md) 和 [Licenses](Licenses/)。
+- **纯自研词库与万象语法模型**：
+  - **iOS 内置包**：随 `ShuiShuiLogic` 资源打包精简 `Mandarin.t9`、`MandarinExtraChars.txt`、`EmojiSymbolMap.txt` 与全量 `Wubi86.txt`（已合并 `wubi86.dict.yaml` + `wubi86_ext.dict.yaml`），并支持按需下载只读 `Mandarin_full.t9` 到 App Group。
+  - **macOS 完整包**：`Scripts/build_mac.sh` 仅打包 `Mandarin_full.t9`（36.6 MB）、完整万象语法模型 `wanxiang-lts-zh-hans.gram`（366 MB，由纯 Swift `WanxiangGrammar` 只读 `mmap` 直连 Beam Search）与 `ShuiNext.mlmodelc`；用户词典以 SQLite WAL 模式存于 `~/Library/Application Support/ShuiShuiInput/UserDict/userdict.sqlite`。
+  - **离线源语料**：`Resources/RimeData/` 保留原始 `cn_dicts/*.dict.yaml`、`wubi86*.dict.yaml` 与 `wanxiang-lts-zh-hans.gram` 供离线重建词库及 Windows 端使用，不再随 Apple App 打包。
+- **更新词库或规则时**：改拼音词条后运行 `python3 Scripts/generate_predictions.py` 与 `python3 Scripts/build_t9.py`（加 `--full --output Resources/Mandarin_full.t9` 重建桌面全量词库）；改五笔词条后运行 `python3 Scripts/export_wubi86_txt.py` 重建 `Wubi86.txt`。普通构建无需训练模型。
+- **后续备选工作**包括用户词库与短语离线导入导出、根据实测调整热区。引入或更新词库、模型和二进制依赖时，同步核对 [第三方许可](THIRD_PARTY_LICENSES.md) 和 [Licenses](Licenses/)。

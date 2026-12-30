@@ -67,7 +67,9 @@ public class BaseTouchKeyboardView: UIView {
 
     var keyViews: [String: KeyCapView] = [:]
     var hitRects: [KeyHitRect] = []
-    var currentTheme: KeyboardThemeTokens = .light
+    var currentTheme: KeyboardThemeTokens = .light {
+        didSet { updateTouchSurfaceUnderlay() }
+    }
 
     @MainActor
     private final class KeyTouch {
@@ -114,8 +116,16 @@ public class BaseTouchKeyboardView: UIView {
     public override init(frame: CGRect) {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
+        updateTouchSurfaceUnderlay()
         haptic.prepare()
         addGestureRecognizer(KeyboardTouchObserver())
+    }
+
+    /// In iOS keyboard extensions, fully transparent pixels (alpha == 0) in inter-key gaps
+    /// can be dropped before touches reach UIKit. Paint a visually imperceptible 1% neutral
+    /// underlay on gap-separated themes so inter-key seams never become dead zones.
+    private func updateTouchSurfaceUnderlay() {
+        backgroundColor = currentTheme.isSeamlessGrid ? .clear : KeyboardThemeResolver.touchUnderlay
     }
 
     @available(*, unavailable)

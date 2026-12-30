@@ -70,8 +70,6 @@ if(WIN32)
     )
     target_include_directories(ShuiShuiServer PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/Server/include
-        # 单一信源复用仓库内的 rime_api.h
-        ${CMAKE_CURRENT_SOURCE_DIR}/../Packages/ShuiShuiKit/Sources/ShuiShuiRimeObjC/C
     )
     target_link_libraries(ShuiShuiServer PRIVATE
         ShuiShuiWinCore

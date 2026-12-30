@@ -8,10 +8,6 @@ let package = Package(
     ],
     products: [
         .library(
-            name: "ShuiShuiRimeEngine",
-            targets: ["ShuiShuiRimeEngine"]
-        ),
-        .library(
             name: "ShuiShuiKeyboardUI",
             targets: ["ShuiShuiKeyboardUI"]
         ),
@@ -20,55 +16,20 @@ let package = Package(
         .package(path: "../ShuiShuiLogic"),
     ],
     targets: [
-        .binaryTarget(
-            name: "librime",
-            path: "../../Frameworks/librime.xcframework"
-        ),
-        .target(
-            name: "ShuiShuiRimeObjC",
-            dependencies: [
-                "librime",
-            ],
-            path: "Sources/ShuiShuiRimeObjC",
-            publicHeadersPath: "include",
-            linkerSettings: [
-                .linkedLibrary("c++"),
-            ]
-        ),
-        .target(
-            name: "ShuiShuiRimeEngine",
-            dependencies: [
-                "ShuiShuiRimeObjC",
-                .product(name: "ShuiShuiLogic", package: "ShuiShuiLogic"),
-            ],
-            path: "Sources/ShuiShuiRimeEngine"
-        ),
         .target(
             name: "ShuiShuiKeyboardUI",
             dependencies: [
                 .product(name: "ShuiShuiCloudSuggestions", package: "ShuiShuiLogic"),
-                "ShuiShuiRimeEngine",
                 .product(name: "ShuiShuiLogic", package: "ShuiShuiLogic"),
             ],
-            path: "Sources/ShuiShuiKeyboardUI",
-            resources: [.process("LanguageModel/ShuiNext.mlmodel")]
+            path: "Sources/ShuiShuiKeyboardUI"
         ),
         .testTarget(
             name: "ShuiShuiKeyboardUITests",
             dependencies: [
                 "ShuiShuiKeyboardUI",
-                "ShuiShuiRimeEngine",
                 .product(name: "ShuiShuiLogic", package: "ShuiShuiLogic"),
             ]
-        ),
-        .testTarget(
-            name: "ShuiShuiRimeEngineTests",
-            dependencies: [
-                "ShuiShuiRimeEngine",
-                "ShuiShuiRimeObjC",
-                .product(name: "ShuiShuiLogic", package: "ShuiShuiLogic"),
-            ],
-            path: "Tests/ShuiShuiRimeEngineTests"
         ),
     ]
 )

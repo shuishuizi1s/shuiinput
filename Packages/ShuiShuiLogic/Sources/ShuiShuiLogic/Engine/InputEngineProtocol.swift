@@ -3,6 +3,8 @@ import Foundation
 public protocol InputEngineProtocol: AnyObject {
     var activeSchemaID: String? { get }
     var isReady: Bool { get }
+    /// Whether T9 mode should bypass this engine and run directly on the standalone `Mandarin.t9` decoder.
+    var prefersStandaloneT9: Bool { get }
 
     func startIfNeeded()
     func selectSchema(_ schemaID: String) -> Bool
@@ -22,6 +24,7 @@ public protocol InputEngineProtocol: AnyObject {
 }
 
 public extension InputEngineProtocol {
+    var prefersStandaloneT9: Bool { false }
     func setOption(_ option: String, value: Bool) {}
     func flushUserDictionaryIfNeeded() {}
 
