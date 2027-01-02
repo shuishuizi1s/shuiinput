@@ -6,6 +6,9 @@ import ShuiShuiLogic
 @MainActor
 public final class T9PinyinSidebarView: UIView {
     public var onSelectSyllable: ((T9SyllableCandidate) -> Void)?
+    public var onToggleSingleCharFilter: (() -> Void)?
+    public private(set) var showsSingleCharFilter: Bool = false
+    public private(set) var isSingleCharFilterActive: Bool = false
 
     private final class SidebarRow {
         let container = UIView()
@@ -27,10 +30,13 @@ public final class T9PinyinSidebarView: UIView {
     private let glassView = GlassSurfaceView(usesLiveGlass: false)
     private let scrollView = SidebarScrollView()
     private let selectionPill = UIView()
+    private let footerDivider = UIView()
+    private let singleCharButton = UIButton(type: .custom)
     private var rowPool: [SidebarRow] = []
     private var candidates: [T9SyllableCandidate] = []
     private var currentTheme: KeyboardThemeTokens = .light
     private let itemHeight: CGFloat = 42
+    private let footerHeight: CGFloat = 42
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -52,6 +58,20 @@ public final class T9PinyinSidebarView: UIView {
         selectionPill.layer.cornerCurve = .continuous
         selectionPill.isHidden = true
         scrollView.addSubview(selectionPill)
+
+        footerDivider.isUserInteractionEnabled = false
+        footerDivider.isHidden = true
+        addSubview(footerDivider)
+
+        singleCharButton.setTitle("单字", for: .normal)
+        singleCharButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        singleCharButton.titleLabel?.minimumScaleFactor = 0.8
+        singleCharButton.titleLabel?.lineBreakMode = .byClipping
+        singleCharButton.layer.cornerCurve = .continuous
+        singleCharButton.accessibilityLabel = "筛选单字"
+        singleCharButton.isHidden = true
+        singleCharButton.addTarget(self, action: #selector(handleSingleCharFilterTap), for: .touchUpInside)
+        addSubview(singleCharButton)
     }
 
     @available(*, unavailable)
@@ -60,19 +80,49 @@ public final class T9PinyinSidebarView: UIView {
     public override func layoutSubviews() {
         super.layoutSubviews()
         glassView.frame = bounds
-        scrollView.frame = bounds
+        if showsSingleCharFilter {
+            let footerH = min(footerHeight, bounds.height)
+            let scrollH = max(0, bounds.height - footerH)
+            scrollView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: scrollH)
+            let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 3.0
+            let hairline = 1.0 / scale
+            footerDivider.frame = CGRect(x: 8, y: scrollH, width: max(0, bounds.width - 16), height: hairline)
+            let inset = CGFloat(currentTheme.sidebarInset)
+            singleCharButton.frame = CGRect(
+                x: inset,
+                y: scrollH + inset * 0.65,
+                width: max(0, bounds.width - inset * 2),
+                height: max(0, footerH - inset * 1.3)
+            )
+        } else {
+            scrollView.frame = bounds
+            footerDivider.frame = .zero
+            singleCharButton.frame = .zero
+        }
         layoutRows()
     }
 
-    public func update(candidates: [T9SyllableCandidate], theme: KeyboardThemeTokens, animated: Bool = true) {
+    public func update(
+        candidates: [T9SyllableCandidate],
+        theme: KeyboardThemeTokens,
+        animated: Bool = true,
+        showsSingleCharFilter: Bool = false,
+        isSingleCharFilterActive: Bool = false
+    ) {
         let prevPinyins = self.candidates.map(\.pinyin)
         let nextPinyins = candidates.map(\.pinyin)
         let pinyinsChanged = (prevPinyins != nextPinyins)
         let changed = (self.candidates != candidates)
         let themeChanged = self.currentTheme != theme
+        let filterVisibilityChanged = self.showsSingleCharFilter != showsSingleCharFilter
+        let filterStateChanged = self.isSingleCharFilterActive != isSingleCharFilterActive
         let hadSelection = !selectionPill.isHidden && selectionPill.bounds.width > 0
         self.candidates = candidates
         self.currentTheme = theme
+        self.showsSingleCharFilter = showsSingleCharFilter
+        self.isSingleCharFilterActive = isSingleCharFilterActive
+        footerDivider.isHidden = !showsSingleCharFilter
+        singleCharButton.isHidden = !showsSingleCharFilter
 
         let radius = CGFloat(theme.t9CornerRadius)
         layer.cornerRadius = radius
@@ -92,6 +142,12 @@ public final class T9PinyinSidebarView: UIView {
             }
         }
         restyleItems()
+        let shouldAnimateFooter = animated && filterStateChanged && !themeChanged
+            && !UIAccessibility.isReduceMotionEnabled && window != nil
+        restyleFooter(animated: shouldAnimateFooter)
+        if filterVisibilityChanged {
+            setNeedsLayout()
+        }
         let shouldAnimatePill = animated && hadSelection && !pinyinsChanged && !themeChanged
             && !UIAccessibility.isReduceMotionEnabled && window != nil
         layoutRows(animateSelectionPill: shouldAnimatePill)
@@ -201,9 +257,56 @@ public final class T9PinyinSidebarView: UIView {
         }
     }
 
+    private func restyleFooter(animated: Bool = false) {
+        let pillRadius = CGFloat(currentTheme.sidebarPillCornerRadius)
+        let invertedFunctionSurface = !currentTheme.isSeamlessGrid && currentTheme.functionKeyText != currentTheme.primaryText
+        singleCharButton.layer.cornerRadius = pillRadius
+        footerDivider.backgroundColor = invertedFunctionSurface
+            ? UIColor(currentTheme.functionKeyText).withAlphaComponent(0.22)
+            : UIColor(currentTheme.hairlineDivider)
+        singleCharButton.accessibilityTraits = isSingleCharFilterActive ? [.button, .selected] : [.button]
+
+        let applyColors = { [weak self] in
+            guard let self else { return }
+            if self.isSingleCharFilterActive {
+                self.singleCharButton.titleLabel?.font = .systemFont(ofSize: 14.5, weight: .semibold)
+                let bg = invertedFunctionSurface
+                    ? UIColor(self.currentTheme.functionKeyText)
+                    : UIColor(self.currentTheme.accentBackground)
+                let fg = invertedFunctionSurface
+                    ? UIColor(self.currentTheme.functionKeyBackground)
+                    : UIColor(self.currentTheme.accentText)
+                self.singleCharButton.backgroundColor = bg
+                self.singleCharButton.setTitleColor(fg, for: .normal)
+                self.singleCharButton.setTitleColor(fg.withAlphaComponent(0.75), for: .highlighted)
+            } else {
+                self.singleCharButton.titleLabel?.font = .systemFont(ofSize: 14.5, weight: .medium)
+                let fg = UIColor(invertedFunctionSurface ? self.currentTheme.functionKeyText : self.currentTheme.primaryText)
+                self.singleCharButton.backgroundColor = self.currentTheme.controlUnderlay
+                self.singleCharButton.setTitleColor(fg, for: .normal)
+                self.singleCharButton.setTitleColor(fg.withAlphaComponent(0.55), for: .highlighted)
+            }
+        }
+
+        if animated {
+            UIView.animate(
+                withDuration: 0.16,
+                delay: 0,
+                options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState],
+                animations: applyColors
+            )
+        } else {
+            applyColors()
+        }
+    }
+
     @objc private func handleButtonTap(_ sender: UIButton) {
         guard candidates.indices.contains(sender.tag) else { return }
         onSelectSyllable?(candidates[sender.tag])
+    }
+
+    @objc private func handleSingleCharFilterTap() {
+        onToggleSingleCharFilter?()
     }
 }
 

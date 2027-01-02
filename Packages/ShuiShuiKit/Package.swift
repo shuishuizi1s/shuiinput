@@ -22,7 +22,10 @@ let package = Package(
                 .product(name: "ShuiShuiCloudSuggestions", package: "ShuiShuiLogic"),
                 .product(name: "ShuiShuiLogic", package: "ShuiShuiLogic"),
             ],
-            path: "Sources/ShuiShuiKeyboardUI"
+            path: "Sources/ShuiShuiKeyboardUI",
+            resources: [
+                .process("LanguageModel/ShuiNext.mlmodel"),
+            ]
         ),
         .testTarget(
             name: "ShuiShuiKeyboardUITests",

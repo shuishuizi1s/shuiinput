@@ -2,9 +2,10 @@ import Foundation
 
 public enum ShuiShuiAppGroup {
     public static let suiteName = "group.com.shuishui.input.shared"
+    private static let cachedSharedDefaults: UserDefaults = UserDefaults(suiteName: suiteName) ?? .standard
 
     public static func sharedDefaults() -> UserDefaults {
-        UserDefaults(suiteName: suiteName) ?? .standard
+        cachedSharedDefaults
     }
 
     public static func containerURL() -> URL {
@@ -13,6 +14,42 @@ public enum ShuiShuiAppGroup {
         }
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
+    }
+}
+
+public enum DecodingProfile: String, CaseIterable, Codable, Sendable {
+    /// Default balanced daily profile: keeps 2–4 char prefix words reachable in Top-5,
+    /// protects full-pinyin candidates from T9 jianpin crowding, and uses compact beam widths.
+    case daily = "daily"
+    /// Sentence-first recall profile: prioritizes full-span sentences in Top-5/Top-10 with
+    /// wider beam & Pass-2 grammar rerank budgets for long-sentence input.
+    case sentence = "sentence"
+
+    public var displayName: String {
+        switch self {
+        case .daily: return "日常均衡"
+        case .sentence: return "整句优先"
+        }
+    }
+}
+
+public enum T9AbbreviationMode: String, CaseIterable, Codable, Sendable {
+    /// Full-pinyin + mixed single-digit initial abbreviations anywhere in the sentence
+    /// (e.g. `965468` -> `我今天`, `97` -> `微信`).
+    case mixed = "mixed"
+    /// Trailing-initial abbreviation only: allows `full_syllable(s) + trailing initial`
+    /// (e.g. `64648` -> `明天`, `965468` -> `我今天`), disabling mid-sentence mixed initials
+    /// and pure 2–4 key initial abbreviations.
+    case trailingOnly = "trailingOnly"
+    /// Full-pinyin only: disables all T9 single-digit initial abbreviations.
+    case fullOnly = "fullOnly"
+
+    public var displayName: String {
+        switch self {
+        case .mixed: return "简拼混拼"
+        case .trailingOnly: return "仅句末简拼"
+        case .fullOnly: return "仅全拼"
+        }
     }
 }
 
@@ -33,6 +70,95 @@ public enum HapticStrength: Int, CaseIterable, Codable, Sendable {
 
     public static func clamped(_ raw: Int) -> HapticStrength {
         HapticStrength(rawValue: min(heavy.rawValue, max(light.rawValue, raw))) ?? .medium
+    }
+}
+
+public struct KeySoundEQSettings: Equatable, Hashable, Codable, Sendable {
+    public static let minGainDB: Double = -12
+    public static let maxGainDB: Double = 12
+    public static let minPitchSemitones: Double = -6
+    public static let maxPitchSemitones: Double = 6
+
+    public var bassDB: Double
+    public var midDB: Double
+    public var trebleDB: Double
+    public var pitchSemitones: Double
+
+    public static let flat = KeySoundEQSettings(bassDB: 0, midDB: 0, trebleDB: 0, pitchSemitones: 0)
+
+    public init(bassDB: Double = 0, midDB: Double = 0, trebleDB: Double = 0, pitchSemitones: Double = 0) {
+        self.bassDB = Self.clampGain(bassDB)
+        self.midDB = Self.clampGain(midDB)
+        self.trebleDB = Self.clampGain(trebleDB)
+        self.pitchSemitones = Self.clampPitch(pitchSemitones)
+    }
+
+    public var isFlat: Bool {
+        abs(bassDB) < 0.01 && abs(midDB) < 0.01 && abs(trebleDB) < 0.01 && abs(pitchSemitones) < 0.01
+    }
+
+    public static func clampGain(_ value: Double) -> Double {
+        min(maxGainDB, max(minGainDB, value.rounded()))
+    }
+
+    public static func clampPitch(_ value: Double) -> Double {
+        min(maxPitchSemitones, max(minPitchSemitones, value.rounded()))
+    }
+}
+
+public enum KeySoundStyle: String, CaseIterable, Codable, Sendable {
+    case native = "native"
+    case warm = "warm"
+    case bright = "bright"
+    case soft = "soft"
+    case holyPanda = "holyPanda"
+    case topre = "topre"
+
+    public var displayName: String {
+        switch self {
+        case .native: return "原生清脆"
+        case .warm: return "沉稳厚重"
+        case .bright: return "清亮通透"
+        case .soft: return "轻柔克制"
+        case .holyPanda: return "圣熊猫轴"
+        case .topre: return "静电容"
+        }
+    }
+
+    /// Underlying recorded sample bank prefix inside `Resources/KeySounds`.
+    public var sampleBankPrefix: String {
+        switch self {
+        case .native, .warm, .bright, .soft:
+            return "native"
+        case .holyPanda:
+            return "holyPanda"
+        case .topre:
+            return "topre"
+        }
+    }
+
+    /// Recommended default equalizer curve for each preset.
+    public var defaultEQ: KeySoundEQSettings {
+        switch self {
+        case .native:
+            return .flat
+        case .warm:
+            return KeySoundEQSettings(bassDB: 6, midDB: 2, trebleDB: -4, pitchSemitones: -2)
+        case .bright:
+            return KeySoundEQSettings(bassDB: -3, midDB: 2, trebleDB: 6, pitchSemitones: 2)
+        case .soft:
+            return KeySoundEQSettings(bassDB: -2, midDB: -3, trebleDB: -5, pitchSemitones: -1)
+        case .holyPanda:
+            return .flat
+        case .topre:
+            return .flat
+        }
+    }
+
+    public var nextStyle: KeySoundStyle {
+        let all = Self.allCases
+        guard let index = all.firstIndex(of: self) else { return .native }
+        return all[(index + 1) % all.count]
     }
 }
 
@@ -81,6 +207,7 @@ public final class PreferencesStore {
     public static let candidateFontSizeStep: Double = 1
 
     public static let defaultHapticStrength: HapticStrength = .medium
+    public static let defaultKeySoundStyle: KeySoundStyle = .native
     public static let minKeySoundVolume: Double = 0.1
     public static let maxKeySoundVolume: Double = 1.0
     public static let defaultKeySoundVolume: Double = 0.7
@@ -99,13 +226,23 @@ public final class PreferencesStore {
         static let hapticStrength = "ss.hapticStrength"
         static let enableKeySound = "ss.enableKeySound"
         static let keySoundVolume = "ss.keySoundVolume"
+        static let keySoundStyle = "ss.keySoundStyle"
+        static let keySoundEQBass = "ss.keySoundEQ.bass"
+        static let keySoundEQMid = "ss.keySoundEQ.mid"
+        static let keySoundEQTreble = "ss.keySoundEQ.treble"
+        static let keySoundEQPitch = "ss.keySoundEQ.pitch"
         static let enableSpaceTrackpad = "ss.enableSpaceTrackpad"
         static let pinyinScheme = "ss.pinyinScheme"
         static let enableEmojiCandidates = "ss.enableEmojiCandidates"
         static let traditionalChinese = "ss.traditionalChinese"
+        static let enableFuzzyPinyin = "ss.enableFuzzyPinyin"
+        static let decodingProfile = "ss.decodingProfile"
+        static let t9AbbreviationMode = "ss.t9AbbreviationMode"
         static let pinyinAutocorrection = "ss.pinyinAutocorrection"
         static let englishAutocorrection = "ss.englishAutocorrection"
         static let enableT9TouchCorrection = "ss.enableT9TouchCorrection"
+        static let enableInlineMarkedText = "ss.enableInlineMarkedText"
+        static let t9CorrectionStrength = "ss.t9CorrectionStrength"
         static let doubleSpacePeriod = "ss.doubleSpacePeriod"
         static let mixedEnglishInput = "ss.mixedEnglishInput"
         static let keyboardHeight = "ss.keyboardHeight"
@@ -115,7 +252,6 @@ public final class PreferencesStore {
         static let seamlessGlass = "ss.seamlessGlass"
         static let panelTransitionStyle = "ss.panelTransitionStyle"
         static let accentColorHex = "ss.accentColorHex"
-        static let rimeDeployedVersion = "ss.rimeDeployedVersion"
         static let userDictionaryResetGeneration = "ss.userDictionaryResetGeneration"
         static let offlineLexiconTier = "ss.offlineLexiconTier"
         static let lexiconPackGeneration = "ss.lexiconPackGeneration"
@@ -271,6 +407,36 @@ public final class PreferencesStore {
         }
     }
 
+    public var keySoundStyle: KeySoundStyle {
+        get {
+            guard let raw = defaults.string(forKey: Key.keySoundStyle),
+                  let style = KeySoundStyle(rawValue: raw) else {
+                return Self.defaultKeySoundStyle
+            }
+            return style
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: Key.keySoundStyle)
+        }
+    }
+
+    public var keySoundEQ: KeySoundEQSettings {
+        get {
+            let fallback = keySoundStyle.defaultEQ
+            let bass = defaults.object(forKey: Key.keySoundEQBass) as? Double ?? fallback.bassDB
+            let mid = defaults.object(forKey: Key.keySoundEQMid) as? Double ?? fallback.midDB
+            let treble = defaults.object(forKey: Key.keySoundEQTreble) as? Double ?? fallback.trebleDB
+            let pitch = defaults.object(forKey: Key.keySoundEQPitch) as? Double ?? fallback.pitchSemitones
+            return KeySoundEQSettings(bassDB: bass, midDB: mid, trebleDB: treble, pitchSemitones: pitch)
+        }
+        set {
+            defaults.set(KeySoundEQSettings.clampGain(newValue.bassDB), forKey: Key.keySoundEQBass)
+            defaults.set(KeySoundEQSettings.clampGain(newValue.midDB), forKey: Key.keySoundEQMid)
+            defaults.set(KeySoundEQSettings.clampGain(newValue.trebleDB), forKey: Key.keySoundEQTreble)
+            defaults.set(KeySoundEQSettings.clampPitch(newValue.pitchSemitones), forKey: Key.keySoundEQPitch)
+        }
+    }
+
     public var enableSpaceTrackpad: Bool {
         get { defaults.object(forKey: Key.enableSpaceTrackpad) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.enableSpaceTrackpad) }
@@ -293,6 +459,29 @@ public final class PreferencesStore {
     public var traditionalChinese: Bool {
         get { defaults.object(forKey: Key.traditionalChinese) as? Bool ?? false }
         set { defaults.set(newValue, forKey: Key.traditionalChinese) }
+    }
+
+    public var enableFuzzyPinyin: Bool {
+        get { defaults.object(forKey: Key.enableFuzzyPinyin) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Key.enableFuzzyPinyin) }
+    }
+
+    public var decodingProfile: DecodingProfile {
+        get {
+            guard let raw = defaults.string(forKey: Key.decodingProfile),
+                  let profile = DecodingProfile(rawValue: raw) else { return .daily }
+            return profile
+        }
+        set { defaults.set(newValue.rawValue, forKey: Key.decodingProfile) }
+    }
+
+    public var t9AbbreviationMode: T9AbbreviationMode {
+        get {
+            guard let raw = defaults.string(forKey: Key.t9AbbreviationMode),
+                  let mode = T9AbbreviationMode(rawValue: raw) else { return .mixed }
+            return mode
+        }
+        set { defaults.set(newValue.rawValue, forKey: Key.t9AbbreviationMode) }
     }
 
     private func strength(for key: String) -> CorrectionStrength {
@@ -318,9 +507,31 @@ public final class PreferencesStore {
         set { defaults.set(newValue, forKey: Key.enableT9TouchCorrection) }
     }
 
+    /// Shows active composing preedit inline in the host text field via `setMarkedText` on iOS
+    /// (in addition to the candidate top bar). Enabled by default.
+    public var enableInlineMarkedText: Bool {
+        get { defaults.object(forKey: Key.enableInlineMarkedText) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.enableInlineMarkedText) }
+    }
+
+    /// Independent T9 language-level spelling correction strength, decoupled from touch-point hotzone bias.
+    /// Legacy migration: if unset and `enableT9TouchCorrection` is enabled, inherits `pinyinCorrectionStrength`.
+    public var t9CorrectionStrength: CorrectionStrength {
+        get {
+            if let saved = defaults.string(forKey: Key.t9CorrectionStrength),
+               let level = CorrectionStrength(rawValue: saved) {
+                return level
+            }
+            guard enableT9TouchCorrection else { return .off }
+            return pinyinCorrectionStrength == .off ? .standard : pinyinCorrectionStrength
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: Key.t9CorrectionStrength)
+        }
+    }
+
     public var effectiveT9CorrectionStrength: CorrectionStrength {
-        guard enableT9TouchCorrection else { return .off }
-        return pinyinCorrectionStrength == .off ? .standard : pinyinCorrectionStrength
+        t9CorrectionStrength
     }
 
     public var doubleSpacePeriod: Bool {
@@ -411,11 +622,6 @@ public final class PreferencesStore {
                 defaults.removeObject(forKey: Key.accentColorHex)
             }
         }
-    }
-
-    public var rimeDeployedVersion: String? {
-        get { defaults.string(forKey: Key.rimeDeployedVersion) }
-        set { defaults.set(newValue, forKey: Key.rimeDeployedVersion) }
     }
 
     public var userDictionaryResetGeneration: Int {

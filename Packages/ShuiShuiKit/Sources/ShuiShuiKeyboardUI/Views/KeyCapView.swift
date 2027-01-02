@@ -25,13 +25,9 @@ public class KeyCapView: UIView {
                 pressedIconView.isHidden = !isPressed
             }
             if glassView.isFlat {
-                if currentTheme.style == .pianoBW {
-                    updateAppearance()
-                } else {
-                    glassView.setFlatPressed(isPressed)
-                    if currentTheme.isPureFlat {
-                        updateForegroundColor()
-                    }
+                glassView.setFlatPressed(isPressed)
+                if currentTheme.isPureFlat {
+                    updateForegroundColor()
                 }
                 return
             }

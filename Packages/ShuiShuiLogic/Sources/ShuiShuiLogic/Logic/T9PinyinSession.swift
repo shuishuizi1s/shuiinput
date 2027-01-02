@@ -43,12 +43,17 @@ public struct T9PreeditSegment: Equatable, Hashable, Sendable {
 public final class T9PinyinSession {
     /// Hard cap on total T9 digits in a single uncommitted composition (~16–20 Chinese characters).
     /// Prevents unbounded Rime & decoder work during continuous rapid mashing.
-    public static let maxDigitCount = 48
+    public static let maxDigitCount = 72
 
     public private(set) var lockedSegments: [T9LockedSegment] = []
     public private(set) var unlockedInput: String = ""
     public private(set) var unlockedTouches: [LetterTouch?] = []
     public private(set) var editingSegmentIndex: Int?
+    /// Temporary syllable reading remembered when a locked segment is unpinned via backspace
+    /// or sidebar toggle-off (e.g. `digits: "64", pinyin: "mi"`). Preserved across subsequent
+    /// backspaces while `unlockedInput` still starts with `digits`, so the active reading
+    /// doesn't jump back to the default syllable; cleared on any new key, lock, commit, or reset.
+    public private(set) var unpinnedPreference: T9LockedSegment?
     private var lockedTrailingSeparators: [Bool] = []
     private var cachedPreeditSegments: [T9PreeditSegment] = []
 
@@ -61,6 +66,7 @@ public final class T9PinyinSession {
         copy.unlockedInput = unlockedInput
         copy.unlockedTouches = unlockedTouches
         copy.editingSegmentIndex = editingSegmentIndex
+        copy.unpinnedPreference = unpinnedPreference
         copy.lockedTrailingSeparators = lockedTrailingSeparators
         copy.cachedPreeditSegments = cachedPreeditSegments
         return copy
@@ -89,6 +95,7 @@ public final class T9PinyinSession {
         unlockedInput = ""
         unlockedTouches.removeAll()
         editingSegmentIndex = nil
+        unpinnedPreference = nil
         cachedPreeditSegments.removeAll()
     }
 
@@ -97,6 +104,7 @@ public final class T9PinyinSession {
         guard ("2"..."9").contains(digit) else { return false }
         guard digitCount < Self.maxDigitCount else { return false }
         editingSegmentIndex = nil
+        unpinnedPreference = nil
         unlockedInput.append(digit)
         unlockedTouches.append(touch)
         return true
@@ -105,6 +113,7 @@ public final class T9PinyinSession {
     public func appendSegmentSeparator() {
         guard !unlockedInput.isEmpty, unlockedInput.last != "'" else { return }
         editingSegmentIndex = nil
+        unpinnedPreference = nil
         unlockedInput.append("'")
         unlockedTouches.append(nil)
     }
@@ -320,6 +329,11 @@ public final class T9PinyinSession {
 
             var boosted: [T9SyllableCandidate] = []
             var seen = Set<String>()
+            if let pref = unpinnedPreference,
+               chunk.hasPrefix(pref.digits),
+               seen.insert(pref.pinyin).inserted {
+                boosted.append(T9SyllableCandidate(pinyin: pref.pinyin, digits: pref.digits, isSelected: false))
+            }
             let lockedCount = lockedSegments.count
             for item in candidates.prefix(12) {
                 guard let comment = item.comment, !comment.isEmpty else { continue }
@@ -361,6 +375,7 @@ public final class T9PinyinSession {
         // Case 0: Mid-sentence edit triggered by tapping a syllable in the top preedit bar.
         if let editIdx = editingSegmentIndex, cachedPreeditSegments.indices.contains(editIdx) {
             editingSegmentIndex = nil
+            unpinnedPreference = nil
             if editIdx < lockedSegments.count {
                 // Replace an already-locked segment in place, preserving everything after it.
                 let existing = lockedSegments[editIdx]
@@ -393,12 +408,15 @@ public final class T9PinyinSession {
         if trimmed.isEmpty {
             guard let last = lockedSegments.last else { return }
             if candidate.isSelected {
-                // Toggle off lock -> restore digits so user can re-pick or backspace
+                // Toggle off lock -> restore digits so user can re-pick or backspace,
+                // remembering the previously chosen syllable so reading doesn't snap back.
                 lockedSegments.removeLast()
                 _ = lockedTrailingSeparators.popLast()
+                unpinnedPreference = last
                 unlockedInput = last.digits
                 unlockedTouches = Array(repeating: nil, count: last.digits.count)
             } else {
+                unpinnedPreference = nil
                 lockedSegments[lockedSegments.count - 1] = T9LockedSegment(
                     digits: last.digits,
                     pinyin: candidate.pinyin
@@ -406,6 +424,8 @@ public final class T9PinyinSession {
             }
             return
         }
+
+        unpinnedPreference = nil
 
         let consumeCount = min(candidate.digits.count, trimmed.count)
         guard consumeCount > 0 else { return }
@@ -433,6 +453,7 @@ public final class T9PinyinSession {
     public func backspace() -> Bool {
         editingSegmentIndex = nil
         if let last = lockedSegments.popLast() {
+            unpinnedPreference = last
             let hadSeparator = lockedTrailingSeparators.popLast() ?? false
             if hadSeparator && !unlockedInput.isEmpty && unlockedInput.first != "'" {
                 unlockedInput = last.digits + "'" + unlockedInput
@@ -448,9 +469,49 @@ public final class T9PinyinSession {
             if !unlockedTouches.isEmpty {
                 unlockedTouches.removeLast()
             }
+            if let pref = unpinnedPreference {
+                let trimmed = unlockedInput.drop(while: { $0 == "'" })
+                if !trimmed.hasPrefix(pref.digits) {
+                    unpinnedPreference = nil
+                }
+            }
             return !isEmpty
         }
+        unpinnedPreference = nil
         return false
+    }
+
+    /// Stably promotes candidates whose reading at the active unlocked position matches
+    /// `unpinnedPreference` so backspacing off a locked syllable keeps the user's chosen
+    /// reading at the top until a new key is typed.
+    public func applyingUnpinnedPreference(to candidates: [Candidate]) -> [Candidate] {
+        guard let pref = unpinnedPreference, candidates.count > 1 else { return candidates }
+        let trimmed = unlockedInput.drop(while: { $0 == "'" })
+        guard trimmed.hasPrefix(pref.digits) else { return candidates }
+        let targetIdx = lockedSegments.count
+        var preferred: [Candidate] = []
+        var others: [Candidate] = []
+        preferred.reserveCapacity(min(candidates.count, 8))
+        others.reserveCapacity(candidates.count)
+        for item in candidates {
+            if let comment = item.comment, !comment.isEmpty {
+                let parts = comment.split(separator: " ")
+                if parts.count > targetIdx && parts[targetIdx] == pref.pinyin[...] {
+                    var locksMatch = true
+                    for i in 0..<targetIdx where parts[i] != lockedSegments[i].pinyin[...] {
+                        locksMatch = false
+                        break
+                    }
+                    if locksMatch {
+                        preferred.append(item)
+                        continue
+                    }
+                }
+            }
+            others.append(item)
+        }
+        guard !preferred.isEmpty else { return candidates }
+        return preferred + others
     }
 
     /// Consumes leading T9 digits corresponding to a partially committed sentence prefix
@@ -460,6 +521,7 @@ public final class T9PinyinSession {
     @discardableResult
     public func consumeLeadingDigits(forReading reading: String?) -> Bool {
         editingSegmentIndex = nil
+        unpinnedPreference = nil
         guard let reading, !reading.isEmpty else {
             reset()
             return false
@@ -515,6 +577,7 @@ public final class T9PinyinSession {
     /// Re-synchronizes session after Rime commits a partial candidate and leaves a remaining preedit.
     public func syncAfterRimePartialCommit(remainingRimePreedit: String) {
         editingSegmentIndex = nil
+        unpinnedPreference = nil
         // Strip already-selected leading ideographic prefix (e.g. "你好 wo'64" or "你好wo'64")
         // so locked lowercase pinyin immediately following committed Chinese is preserved.
         let asciiTail = String(remainingRimePreedit.drop(while: { !$0.isASCII }))

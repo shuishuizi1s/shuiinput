@@ -1,0 +1,6 @@
+
+runs/
+history.sqlite*
+*.log
+.cache/
+*.local.json

@@ -40,14 +40,14 @@
 | --- | --- |
 | [宿主 App](ShuiShuiInputApp/) | `ContentView.swift` 管理启动、词库状态、方案启停、试打和短语。`SettingsView.swift` 管理本地纠错、候选来源、联想与授权。九宫格、全拼、英文、五笔至少保留一个启用。 |
 | [键盘入口](ShuiShuiKeyboard/KeyboardViewController.swift) | 向根视图传入文本代理和完全访问权限，处理键盘高度、显示隐藏和内存告警。在 `viewDidAppear` 后预热引擎。 |
-| [ShuiShuiKeyboardUI](Packages/ShuiShuiKit/Sources/ShuiShuiKeyboardUI/) | UIKit 键盘。根视图调度输入、候选与上屏。`Views/` 包括顶栏、侧栏、键帽和玻璃效果，`Drawers/` 放抽屉，`LanguageModel/` 放 Core ML 模型及推理代码。 |
+| [ShuiShuiKeyboardUI](Packages/ShuiShuiKit/Sources/ShuiShuiKeyboardUI/) | UIKit 键盘。根视图调度输入、候选与上屏。`Views/` 包括顶栏、侧栏、键帽和玻璃效果，`Drawers/` 放抽屉，`LanguageModel/` 放 `ShuiNext.mlmodel` 端侧 Core ML 模型及 `DeviceLanguageModel` / `SentenceNetwork` 推理代码（带内存足迹熔断与 15 秒空闲释放）。 |
 | [ShuiShuiLogic](Packages/ShuiShuiLogic/Sources/ShuiShuiLogic/) | 保持独立于 UIKit 和 SwiftUI。含偏好、布局、手势、纠错、独立中文主引擎（`StandaloneChineseEngine`、`Pinyin26Decoder`、`T9SentenceDecoder`、`T9StandaloneEngine`、`DoublePinyinTranslator`、`Wubi86Table`、`WanxiangGrammar`，依赖 `Mandarin.t9` / `Mandarin_full.t9` + `MandarinExtraChars.txt` + `EmojiSymbolMap.txt` + `Wubi86.txt` + 可选 `wanxiang-lts-zh-hans.gram`）、macOS SQLite 用户词典（`UserDictionaryStore`）和本地联想。可在 macOS 单独测试。 |
 | [Mac 原生输入法](Mac/Input/) | 基于 `InputMethodKit` 与纯 Swift `StandaloneChineseEngine`，默认零拷贝挂载 `Mandarin_full.t9` 与完整 366 MB `wanxiang-lts-zh-hans.gram`，支持全拼、四种双拼、五笔 86（含四码自动上屏开关与 `z` 键反查）及可选 `ShuiNext.mlmodel` 端侧 AI。 |
 | [联网模块](Packages/ShuiShuiLogic/Sources/ShuiShuiCloudSuggestions/) | `CloudSuggestionSession.swift` 管理请求和过期结果。只有 `BaiduSuggestionClient.swift` 发起网络请求。 |
 
 ### 隐私与内存
 
-- 新安装的“中文候选”和“选词后联想”均默认本地，两项独立设置。iOS 端已移除 Core ML 端侧 AI（仅保留本地与可选联网，老配置中的端侧 AI 自动回退本地）；`ShuiNext.mlmodel` 仅保留在 `Mac/Input/` 供 macOS 端使用。全拼和英文纠错可独立选择关闭、保守、标准、增强，默认标准。
+- 新安装的“中文候选”和“选词后联想”均默认本地，两项独立设置，并支持切换至“端侧 AI”（`ShuiNext.mlmodel`，受 `os_proc_available_memory` 与 `phys_footprint` 熔断保护，15 秒空闲及内存告警自动卸载）或“联网”。全拼支持独立开启“全拼模糊音”（平翘舌 / 前后鼻音 / `n·l` / `f·h` / `r·l`），全拼和英文纠错可独立选择关闭、保守、标准、增强，默认标准。
 - 云拼音与联网联想分别需要用户确认和系统“允许完全访问”。云拼音只发当前编码的 4 至 64 个小写字母，联网联想只发刚选中的 1 至 8 个汉字。不得附带文档上下文、剪贴板或记录查询。英文不触发上述请求。换输入框、删除、收起键盘后检查旧结果不会回填。
 - 保持键盘扩展纯 UIKit，使用 `fullMaintenanceOnStart: false`，禁止在扩展内全量编译词库；剪贴板局域网/iCloud 同步与后台轮询仅在主 App 运行，键盘扩展仅在打开剪贴板抽屉时轻量读取本机历史并在关闭时释放。收到内存告警时释放抽屉、模型、T9/中英混输索引及 Rime 会话。项目目标为常驻低于 35 MB、连续试打 5 分钟峰值低于 40 MB。真机用 Instruments 附加到 `ShuiShuiKeyboard` 测量。
 
@@ -87,6 +87,20 @@ xcodebuild -project ShuiShuiInput.xcodeproj -scheme ShuiShuiInputApp \
 xcodebuild -project ShuiShuiInput.xcodeproj -scheme ShuiShuiInputApp \
   -destination 'generic/platform=iOS' \
   -derivedDataPath /tmp/shuishui-derived-ios CODE_SIGNING_ALLOWED=NO build
+```
+
+**每次引擎、纠错或词库优化后的防走偏回归门禁**：改动解码器、纠错逻辑、九键或词库后，运行真实分布与体验门禁脚本（2–15 字日常短词/短句/长句 + 70% 标准输入 + 合法拼音防误纠红线 + 首屏前缀可达率，并自动对比上次同配置涨跌）：
+
+```bash
+# 同批语料同时跑 iOS 内置版 + macOS 桌面万象版
+python3 Scripts/run_ux_bench.py --profile both
+
+# 单线程无干扰性能、真实逐键延迟（Avg/P50/P95/P99/≤10ms）与峰值内存基准
+bash Scripts/run_perf_bench.sh --profile both
+
+# 仅跑 iOS（可调句数 -n 与固定 --seed 做严格 A/B 对比）
+python3 Scripts/run_ux_bench.py --profile ios -n 1200 --seed 20261231
+bash Scripts/run_perf_bench.sh --profile ios --per-scenario 20
 ```
 
 真机安装前核对两个 Target 的签名。当前 Bundle ID 为 `com.shuishui.input` 和 `com.shuishui.input.keyboard`。若更换 App Group，需同步两份 `.entitlements` 与 [PreferencesStore.swift](Packages/ShuiShuiLogic/Sources/ShuiShuiLogic/Models/PreferencesStore.swift) 的 `ShuiShuiAppGroup.suiteName`，现值为 `group.com.shuishui.input.shared`。安装后打开主 App，等“词库就绪”，再到系统设置 → 通用 → 键盘 → 键盘 → 添加新键盘。先在关闭完全访问时试打，再按需验证授权、断网和切换输入框。

@@ -61,10 +61,6 @@ public enum KeyboardVisualStyle: String, CaseIterable, Codable, Sendable {
     /// Seamless edge-to-edge matrix with zero inter-key gaps, zero side margins,
     /// 1px hairline grid dividers, subtle tonal function key contrast, and minimal flat top bar.
     case seamlessGrid
-    /// Pure flat 1-bit high-contrast black & white with zero intermediate gray and inverted press state.
-    case pureMono
-    /// Pure flat piano-key contrast: solid white keys on pure black tray (inverted in dark mode).
-    case pianoBW
     /// Pure flat cool titanium matte blocks with zero shadow, zero border, and restrained cobalt accent.
     case titaniumMatte
     /// Pure flat neutral graphite matte blocks with zero shadow, zero border, and Braun orange accent.
@@ -75,8 +71,6 @@ public enum KeyboardVisualStyle: String, CaseIterable, Codable, Sendable {
         case .nativePrecision: return "精工原生"
         case .nativeFlat: return "扁平原生"
         case .seamlessGrid: return "无界一体"
-        case .pureMono: return "纯黑白"
-        case .pianoBW: return "黑白琴键"
         case .titaniumMatte: return "钛雾冷灰"
         case .graphiteBraun: return "石墨点橙"
         }
@@ -87,8 +81,6 @@ public enum KeyboardVisualStyle: String, CaseIterable, Codable, Sendable {
         case .nativePrecision: return "精工"
         case .nativeFlat: return "扁平"
         case .seamlessGrid: return "无界"
-        case .pureMono: return "纯黑白"
-        case .pianoBW: return "琴键"
         case .titaniumMatte: return "钛雾"
         case .graphiteBraun: return "石墨"
         }
@@ -118,7 +110,7 @@ public struct KeyboardThemeTokens: Equatable, Sendable {
     public var isSeamlessGrid: Bool { style == .seamlessGrid }
     public var isPureFlat: Bool {
         switch style {
-        case .nativeFlat, .pureMono, .pianoBW, .titaniumMatte, .graphiteBraun: return true
+        case .nativeFlat, .titaniumMatte, .graphiteBraun: return true
         case .nativePrecision, .seamlessGrid: return false
         }
     }
@@ -287,10 +279,6 @@ public struct KeyboardThemeTokens: Equatable, Sendable {
         case .seamlessGrid:
             tokens = isDark ? .seamlessGridDark : .seamlessGridLight
             tokens.usesSeamlessGlass = seamlessGlass
-        case .pureMono:
-            tokens = isDark ? .pureMonoDark : .pureMonoLight
-        case .pianoBW:
-            tokens = isDark ? .pianoBWDark : .pianoBWLight
         case .titaniumMatte:
             tokens = isDark ? .titaniumMatteDark : .titaniumMatteLight
         case .graphiteBraun:
@@ -545,184 +533,6 @@ public struct KeyboardThemeTokens: Equatable, Sendable {
         accentText: RGBAColor(hex: 0xFFFFFF),
         toolbarIcon: RGBAColor(hex: 0xE5E7EB),
         hairlineDivider: RGBAColor(hex: 0xFFFFFF, alpha: 0.15),
-        showsT9DigitIndex: false,
-        usesCapsuleBrand: false
-    )
-
-    // MARK: - Pure Flat: 纯黑白 (1-Bit Pure Black & White)
-
-    public static let pureMonoLight = KeyboardThemeTokens(
-        style: .pureMono,
-        isDark: false,
-        keyboardBackground: RGBAColor(hex: 0xD6D9DF),
-        topBarBackground: RGBAColor(hex: 0xD6D9DF),
-        keyBackground: RGBAColor(hex: 0xFFFFFF),
-        keyPressedBackground: RGBAColor(hex: 0x000000),
-        functionKeyBackground: RGBAColor(hex: 0x000000),
-        functionKeyPressedBackground: RGBAColor(hex: 0xFFFFFF),
-        keyBorder: RGBAColor(hex: 0x000000),
-        keyBorderWidth: 1.25,
-        keyBorderAlpha: 1.0,
-        keyCornerRadius: 9.0,
-        t9CornerRadius: 9.0,
-        qwertyCornerRadius: 6.0,
-        numberRowCornerRadius: 5.5,
-        drawerCornerRadius: 8.0,
-        popupCornerRadius: 10.0,
-        brandCornerRadius: 6.0,
-        sidebarInset: 3.0,
-        topHighlightAlpha: 0.0,
-        shadowOpacity: 0.0,
-        shadowRadius: 0.0,
-        shadowOffsetY: 0.0,
-        pressScale: 1.0,
-        pressOffsetY: 0.0,
-        primaryText: RGBAColor(hex: 0x000000),
-        secondaryText: RGBAColor(hex: 0x4A4A4A),
-        topBarText: RGBAColor(hex: 0x000000),
-        functionKeyText: RGBAColor(hex: 0xFFFFFF),
-        keyPressedText: RGBAColor(hex: 0xFFFFFF),
-        functionKeyPressedText: RGBAColor(hex: 0x000000),
-        accentBackground: RGBAColor(hex: 0x000000),
-        accentPressedBackground: RGBAColor(hex: 0xFFFFFF),
-        accentBorder: RGBAColor(hex: 0x000000),
-        accentText: RGBAColor(hex: 0xFFFFFF),
-        accentPressedText: RGBAColor(hex: 0x000000),
-        toolbarIcon: RGBAColor(hex: 0x000000),
-        hairlineDivider: RGBAColor(hex: 0x000000, alpha: 0.16),
-        showsT9DigitIndex: false,
-        usesCapsuleBrand: false
-    )
-
-    public static let pureMonoDark = KeyboardThemeTokens(
-        style: .pureMono,
-        isDark: true,
-        keyboardBackground: RGBAColor(hex: 0x18181A),
-        topBarBackground: RGBAColor(hex: 0x18181A),
-        keyBackground: RGBAColor(hex: 0x000000),
-        keyPressedBackground: RGBAColor(hex: 0xFFFFFF),
-        functionKeyBackground: RGBAColor(hex: 0xFFFFFF),
-        functionKeyPressedBackground: RGBAColor(hex: 0x000000),
-        keyBorder: RGBAColor(hex: 0xFFFFFF),
-        keyBorderWidth: 1.25,
-        keyBorderAlpha: 1.0,
-        keyCornerRadius: 9.0,
-        t9CornerRadius: 9.0,
-        qwertyCornerRadius: 6.0,
-        numberRowCornerRadius: 5.5,
-        drawerCornerRadius: 8.0,
-        popupCornerRadius: 10.0,
-        brandCornerRadius: 6.0,
-        sidebarInset: 3.0,
-        topHighlightAlpha: 0.0,
-        shadowOpacity: 0.0,
-        shadowRadius: 0.0,
-        shadowOffsetY: 0.0,
-        pressScale: 1.0,
-        pressOffsetY: 0.0,
-        primaryText: RGBAColor(hex: 0xFFFFFF),
-        secondaryText: RGBAColor(hex: 0xB5B5B5),
-        topBarText: RGBAColor(hex: 0xFFFFFF),
-        functionKeyText: RGBAColor(hex: 0x000000),
-        keyPressedText: RGBAColor(hex: 0x000000),
-        functionKeyPressedText: RGBAColor(hex: 0xFFFFFF),
-        accentBackground: RGBAColor(hex: 0xFFFFFF),
-        accentPressedBackground: RGBAColor(hex: 0x000000),
-        accentBorder: RGBAColor(hex: 0xFFFFFF),
-        accentText: RGBAColor(hex: 0x000000),
-        accentPressedText: RGBAColor(hex: 0xFFFFFF),
-        toolbarIcon: RGBAColor(hex: 0xFFFFFF),
-        hairlineDivider: RGBAColor(hex: 0xFFFFFF, alpha: 0.18),
-        showsT9DigitIndex: false,
-        usesCapsuleBrand: false
-    )
-
-    // MARK: - Pure Flat: 黑白琴键 (Piano Keys High Contrast)
-
-    public static let pianoBWLight = KeyboardThemeTokens(
-        style: .pianoBW,
-        isDark: false,
-        keyboardBackground: RGBAColor(hex: 0xD6D9DF),
-        topBarBackground: RGBAColor(hex: 0xD6D9DF),
-        keyBackground: RGBAColor(hex: 0x000000),
-        keyPressedBackground: RGBAColor(hex: 0xFFFFFF),
-        functionKeyBackground: RGBAColor(hex: 0xFFFFFF),
-        functionKeyPressedBackground: RGBAColor(hex: 0x000000),
-        keyBorder: RGBAColor(hex: 0x000000),
-        keyBorderWidth: 0.0,
-        functionKeyBorderWidth: 0.0,
-        keyBorderAlpha: 1.0,
-        keyCornerRadius: 9.0,
-        t9CornerRadius: 9.0,
-        qwertyCornerRadius: 6.0,
-        numberRowCornerRadius: 5.5,
-        drawerCornerRadius: 8.0,
-        popupCornerRadius: 10.0,
-        brandCornerRadius: 6.0,
-        sidebarInset: 3.0,
-        topHighlightAlpha: 0.0,
-        shadowOpacity: 0.0,
-        shadowRadius: 0.0,
-        shadowOffsetY: 0.0,
-        pressScale: 1.0,
-        pressOffsetY: 0.0,
-        primaryText: RGBAColor(hex: 0xFFFFFF),
-        secondaryText: RGBAColor(hex: 0x555555),
-        topBarText: RGBAColor(hex: 0x000000),
-        functionKeyText: RGBAColor(hex: 0x000000),
-        keyPressedText: RGBAColor(hex: 0x000000),
-        functionKeyPressedText: RGBAColor(hex: 0xFFFFFF),
-        accentBackground: RGBAColor(hex: 0x000000),
-        accentPressedBackground: RGBAColor(hex: 0xFFFFFF),
-        accentBorder: RGBAColor(hex: 0x000000),
-        accentText: RGBAColor(hex: 0xFFFFFF),
-        accentPressedText: RGBAColor(hex: 0x000000),
-        toolbarIcon: RGBAColor(hex: 0x000000),
-        hairlineDivider: RGBAColor(hex: 0x000000, alpha: 0.14),
-        showsT9DigitIndex: false,
-        usesCapsuleBrand: false
-    )
-
-    public static let pianoBWDark = KeyboardThemeTokens(
-        style: .pianoBW,
-        isDark: true,
-        keyboardBackground: RGBAColor(hex: 0x18181A),
-        topBarBackground: RGBAColor(hex: 0x18181A),
-        keyBackground: RGBAColor(hex: 0xFFFFFF),
-        keyPressedBackground: RGBAColor(hex: 0x000000),
-        functionKeyBackground: RGBAColor(hex: 0x000000),
-        functionKeyPressedBackground: RGBAColor(hex: 0xFFFFFF),
-        keyBorder: RGBAColor(hex: 0xFFFFFF),
-        keyBorderWidth: 0.0,
-        functionKeyBorderWidth: 1.0,
-        keyBorderAlpha: 1.0,
-        keyCornerRadius: 9.0,
-        t9CornerRadius: 9.0,
-        qwertyCornerRadius: 6.0,
-        numberRowCornerRadius: 5.5,
-        drawerCornerRadius: 8.0,
-        popupCornerRadius: 10.0,
-        brandCornerRadius: 6.0,
-        sidebarInset: 3.0,
-        topHighlightAlpha: 0.0,
-        shadowOpacity: 0.0,
-        shadowRadius: 0.0,
-        shadowOffsetY: 0.0,
-        pressScale: 1.0,
-        pressOffsetY: 0.0,
-        primaryText: RGBAColor(hex: 0x000000),
-        secondaryText: RGBAColor(hex: 0xA6A6A6),
-        topBarText: RGBAColor(hex: 0xFFFFFF),
-        functionKeyText: RGBAColor(hex: 0xFFFFFF),
-        keyPressedText: RGBAColor(hex: 0xFFFFFF),
-        functionKeyPressedText: RGBAColor(hex: 0x000000),
-        accentBackground: RGBAColor(hex: 0xFFFFFF),
-        accentPressedBackground: RGBAColor(hex: 0x000000),
-        accentBorder: RGBAColor(hex: 0xFFFFFF),
-        accentText: RGBAColor(hex: 0x000000),
-        accentPressedText: RGBAColor(hex: 0xFFFFFF),
-        toolbarIcon: RGBAColor(hex: 0xFFFFFF),
-        hairlineDivider: RGBAColor(hex: 0xFFFFFF, alpha: 0.16),
         showsT9DigitIndex: false,
         usesCapsuleBrand: false
     )

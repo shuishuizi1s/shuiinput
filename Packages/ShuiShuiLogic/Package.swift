@@ -23,9 +23,12 @@ let package = Package(
                 .copy("Resources/English.symspell"),
                 .copy("Resources/Predictions.txt"),
                 .copy("Resources/Mandarin.t9"),
+                .copy("Resources/ModernExt.lex"),
+                .copy("Resources/WanxiangLite.gram"),
                 .copy("Resources/MandarinExtraChars.txt"),
                 .copy("Resources/EmojiSymbolMap.txt"),
                 .copy("Resources/Wubi86.txt"),
+                .copy("Resources/KeySounds"),
             ]
         ),
         .testTarget(

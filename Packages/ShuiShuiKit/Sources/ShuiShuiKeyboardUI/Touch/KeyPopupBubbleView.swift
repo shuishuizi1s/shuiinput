@@ -165,22 +165,13 @@ public final class KeyPopupBubbleView: UIView {
 
         if theme.isPureFlat {
             directionalBackdropView.effect = nil
-            let isHighContrastMono = (theme.style == .pureMono || theme.style == .pianoBW)
-            let flatDirectionalFill: RGBAColor = (!isHighContrastMono && theme.isDark)
+            let flatDirectionalFill: RGBAColor = theme.isDark
                 ? theme.keyPressedBackground
                 : theme.keyBackground
             directionalTintView.backgroundColor = UIColor(flatDirectionalFill)
-            if isHighContrastMono {
-                directionalBorderLayer.strokeColor = UIColor(theme.keyBorder).cgColor
-                directionalBorderLayer.lineWidth = KeyboardThemeResolver.pixelAlign(
-                    max(1.25, CGFloat(theme.keyBorderWidth)),
-                    scale: scale
-                )
-            } else {
-                directionalBorderLayer.strokeColor = UIColor(theme.keyBorder)
-                    .withAlphaComponent(theme.isDark ? 0.24 : 0.18).cgColor
-                directionalBorderLayer.lineWidth = KeyboardThemeResolver.pixelAlign(1.0, scale: scale)
-            }
+            directionalBorderLayer.strokeColor = UIColor(theme.keyBorder)
+                .withAlphaComponent(theme.isDark ? 0.24 : 0.18).cgColor
+            directionalBorderLayer.lineWidth = KeyboardThemeResolver.pixelAlign(1.0, scale: scale)
         } else {
             directionalBackdropView.effect = UIBlurEffect(
                 style: theme.isDark ? .systemChromeMaterialDark : .systemChromeMaterialLight
@@ -276,33 +267,17 @@ public final class KeyPopupBubbleView: UIView {
             layer.shadowPath = nil
 
             let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 3.0
-            let isHighContrastMono = (theme.style == .pureMono || theme.style == .pianoBW)
             if isStatusPill {
-                let pillFill = theme.style == .pianoBW
-                    ? theme.functionKeyBackground
-                    : (theme.isDark && !isHighContrastMono ? theme.keyPressedBackground : theme.keyBackground)
+                let pillFill = theme.isDark ? theme.keyPressedBackground : theme.keyBackground
                 flatSurfaceView.backgroundColor = UIColor(pillFill)
-                if isHighContrastMono {
-                    flatSurfaceView.layer.borderColor = UIColor(theme.keyBorder).cgColor
-                    flatSurfaceView.layer.borderWidth = KeyboardThemeResolver.pixelAlign(1.25, scale: scale)
-                } else {
-                    flatSurfaceView.layer.borderColor = UIColor(theme.keyBorder)
-                        .withAlphaComponent(theme.isDark ? 0.22 : 0.18).cgColor
-                    flatSurfaceView.layer.borderWidth = KeyboardThemeResolver.pixelAlign(1.0, scale: scale)
-                }
+                flatSurfaceView.layer.borderColor = UIColor(theme.keyBorder)
+                    .withAlphaComponent(theme.isDark ? 0.22 : 0.18).cgColor
+                flatSurfaceView.layer.borderWidth = KeyboardThemeResolver.pixelAlign(1.0, scale: scale)
             } else if isAccent {
                 flatSurfaceView.backgroundColor = UIColor(theme.accentBackground)
                 flatSurfaceView.layer.borderColor = UIColor(theme.accentBorder).cgColor
-                flatSurfaceView.layer.borderWidth = isHighContrastMono
-                    ? KeyboardThemeResolver.pixelAlign(1.25, scale: scale)
-                    : 0
+                flatSurfaceView.layer.borderWidth = 0
                 label.textColor = UIColor(theme.accentText)
-            } else if isHighContrastMono {
-                // Invert against neighboring unpressed keys so the bubble separates cleanly with zero shadow.
-                flatSurfaceView.backgroundColor = UIColor(theme.keyPressedBackground)
-                flatSurfaceView.layer.borderColor = UIColor(theme.keyBorder).cgColor
-                flatSurfaceView.layer.borderWidth = KeyboardThemeResolver.pixelAlign(1.25, scale: scale)
-                label.textColor = UIColor(theme.keyPressedText ?? theme.primaryText)
             } else {
                 let surfaceToken = theme.isDark ? theme.keyPressedBackground : theme.keyBackground
                 flatSurfaceView.backgroundColor = UIColor(surfaceToken)

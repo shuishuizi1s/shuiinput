@@ -74,6 +74,64 @@ public final class T9PersonalFrequencyStore {
     }
 
     public static let maxEntries = 4_000
+    public static let maxLearnedTextLength = 5
+
+    /// Validates that a personal lexicon entry is a genuine short word/phrase (1–5 chars) whose
+    /// digit sequence is consistent with its text length and reading (preventing stale async
+    /// decode mismatches or long one-off garbage sentences from polluting the user lexicon).
+    public static func isValidEntry(digits rawDigits: String, text rawText: String, reading: String?) -> Bool {
+        let digits = String(rawDigits.filter { ("2"..."9").contains($0) })
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...24).contains(digits.count),
+              (1...maxLearnedTextLength).contains(trimmed.count),
+              digits.count >= trimmed.count,
+              trimmed.unicodeScalars.contains(where: { $0.properties.isIdeographic }),
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) }) else {
+            return false
+        }
+        if let reading, !reading.isEmpty,
+           trimmed.unicodeScalars.allSatisfy({ $0.properties.isIdeographic }) {
+            let syllables = reading.split(whereSeparator: { $0.isWhitespace }).map {
+                Array(T9PinyinSession.digits(for: String($0)))
+            }.filter { !$0.isEmpty }
+            if syllables.count == 1 && trimmed.count > 1 {
+                // Compact unspaced pinyin (e.g. "qingshan"): verify its T9 digit projection matches.
+                guard String(syllables[0]) == digits else { return false }
+            } else if !syllables.isEmpty {
+                guard syllables.count == trimmed.count,
+                      matchesSyllablePrefixes(syllables, digits: Array(digits), sylIndex: 0, digitIndex: 0) else {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private static func matchesSyllablePrefixes(
+        _ syllables: [[Character]],
+        digits: [Character],
+        sylIndex: Int,
+        digitIndex: Int
+    ) -> Bool {
+        if sylIndex == syllables.count {
+            return digitIndex == digits.count
+        }
+        let remainingSyls = syllables.count - sylIndex
+        let remainingDigits = digits.count - digitIndex
+        guard remainingDigits >= remainingSyls else { return false }
+
+        let syl = syllables[sylIndex]
+        let maxConsume = min(syl.count, remainingDigits - (remainingSyls - 1))
+        for len in 1...maxConsume {
+            if digits[digitIndex + len - 1] != syl[len - 1] {
+                break
+            }
+            if matchesSyllablePrefixes(syllables, digits: digits, sylIndex: sylIndex + 1, digitIndex: digitIndex + len) {
+                return true
+            }
+        }
+        return false
+    }
 
     private let defaults: UserDefaults
     private let fileURL: URL?
@@ -83,13 +141,28 @@ public final class T9PersonalFrequencyStore {
     private var pendingSaveGeneration: UInt64 = 0
     private var hasPendingSave = false
     private let saveDebounceInterval: TimeInterval
-    private var cachedRawData: Data?
+    private var cachedLegacyHash: Int?
     private var cachedFileModDate: Date?
     private var store = StoredData(seq: 0, entries: [])
     private var byDigits: [String: [Entry]] = [:]
+    private var byPinyin: [String: [Entry]] = [:]
     private var learnedWordsByDigits: [String: [Entry]] = [:]
     private var wordScores: [String: Double] = [:]
     private var charScores: [Character: Double] = [:]
+
+    /// Normalizes a pinyin reading (e.g. `"ni hao"`, `"lü'guan"`) into a compact lowercase ASCII key (`"nihao"`, `"lvguan"`).
+    public static func normalizedPinyinKey(_ raw: String) -> String {
+        var out = ""
+        out.reserveCapacity(raw.count)
+        for ch in raw.lowercased() {
+            if ch == "ü" {
+                out.append("v")
+            } else if ("a"..."z").contains(ch) {
+                out.append(ch)
+            }
+        }
+        return out
+    }
 
     public init(
         defaults: UserDefaults = ShuiShuiAppGroup.sharedDefaults(),
@@ -124,9 +197,11 @@ public final class T9PersonalFrequencyStore {
         public let wordScores: [String: Double]
         public let charScores: [Character: Double]
         public let learnedWordsByDigits: [String: [Entry]]
+        public let learnedEntriesByPinyin: [String: [Entry]]
 
         public var hasWordScores: Bool { !wordScores.isEmpty }
         public var hasLearnedWordEdges: Bool { !learnedWordsByDigits.isEmpty }
+        public var hasLearnedPinyinEntries: Bool { !learnedEntriesByPinyin.isEmpty }
 
         public func wordBonus(for text: String) -> Int {
             guard !wordScores.isEmpty, (2...5).contains(text.count),
@@ -143,6 +218,15 @@ public final class T9PersonalFrequencyStore {
             guard !learnedWordsByDigits.isEmpty, (3...19).contains(digits.count) else { return [] }
             return learnedWordsByDigits[digits] ?? []
         }
+
+        /// Returns learned entries matching the exact normalized full-pinyin key (e.g. `"nihao"`),
+        /// shared seamlessly across T9, 26-key full pinyin, and double pinyin.
+        public func learnedEntries(forPinyin rawPinyin: String) -> [Entry] {
+            guard !learnedEntriesByPinyin.isEmpty else { return [] }
+            let key = T9PersonalFrequencyStore.normalizedPinyinKey(rawPinyin)
+            guard !key.isEmpty else { return [] }
+            return learnedEntriesByPinyin[key] ?? []
+        }
     }
 
     public func makeDecodeSnapshot() -> DecodeSnapshot {
@@ -151,11 +235,12 @@ public final class T9PersonalFrequencyStore {
             version: store.seq,
             wordScores: wordScores,
             charScores: charScores,
-            learnedWordsByDigits: learnedWordsByDigits
+            learnedWordsByDigits: learnedWordsByDigits,
+            learnedEntriesByPinyin: byPinyin
         )
     }
 
-    /// Records a committed T9 selection (1–16 chars, ideographic or mixed Chinese/ASCII) along with
+    /// Records a committed T9 selection (1–5 chars, ideographic or mixed Chinese/ASCII) along with
     /// its digit sequence and reading. Set `wasCorrection = true` when the user actively selected a
     /// non-primary candidate or synthesized a multi-step phrase so it adapts faster.
     public func recordSelection(
@@ -167,10 +252,7 @@ public final class T9PersonalFrequencyStore {
     ) {
         let digits = String(rawDigits.filter { ("2"..."9").contains($0) })
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (1...24).contains(digits.count),
-              (1...16).contains(trimmed.count),
-              trimmed.unicodeScalars.contains(where: { $0.properties.isIdeographic }),
-              !trimmed.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) }) else {
+        guard Self.isValidEntry(digits: digits, text: trimmed, reading: reading) else {
             return
         }
         reloadIfNeeded()
@@ -209,12 +291,52 @@ public final class T9PersonalFrequencyStore {
         scheduleSave()
     }
 
+    /// Reverts a recently recorded selection (e.g. when the user immediately backspaces the
+    /// committed word) so accidental mistaps never pollute personal lexicon rankings.
+    public func undoSelection(
+        digits rawDigits: String,
+        text: String,
+        reading: String?,
+        wasCorrection: Bool = false,
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) {
+        let digits = String(rawDigits.filter { ("2"..."9").contains($0) })
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !digits.isEmpty, !trimmed.isEmpty else { return }
+        reloadIfNeeded()
+        guard let idx = store.entries.firstIndex(where: { $0.digits == digits && $0.text == trimmed }) else {
+            return
+        }
+        let delta: Double = wasCorrection ? 2.5 : 1.0
+        store.seq += 1
+        let nextCount = store.entries[idx].count - 1
+        let nextScore = store.entries[idx].score - delta
+        if nextCount <= 0 || nextScore <= 0.01 {
+            store.entries.remove(at: idx)
+        } else {
+            store.entries[idx].count = nextCount
+            store.entries[idx].score = nextScore
+            store.entries[idx].lastUpdated = now
+        }
+        rebuildIndexes(now: now)
+        scheduleSave()
+    }
+
     /// Returns learned entries matching the exact digit sequence, sorted by decayed score then recency.
     public func learnedEntries(forDigits rawDigits: String) -> [Entry] {
         let digits = String(rawDigits.filter { ("2"..."9").contains($0) })
         guard !digits.isEmpty else { return [] }
         reloadIfNeeded()
         return byDigits[digits] ?? []
+    }
+
+    /// Returns learned entries matching the exact normalized full-pinyin key (e.g. `"nihao"`),
+    /// enabling shared personal learning across T9, 26-key full pinyin, and double pinyin.
+    public func learnedEntries(forPinyin rawPinyin: String) -> [Entry] {
+        let key = Self.normalizedPinyinKey(rawPinyin)
+        guard !key.isEmpty else { return [] }
+        reloadIfNeeded()
+        return byPinyin[key] ?? []
     }
 
     /// Returns learned 2–5 char ideographic words matching `digits` so `T9SentenceDecoder` can
@@ -280,7 +402,7 @@ public final class T9PersonalFrequencyStore {
                     let item = result.remove(at: existingIdx)
                     result.insert(item, at: 0)
                 }
-            } else if entry.count >= 1 {
+            } else if entry.count >= 2 || effScore >= 2.0 {
                 let synth = Candidate(
                     index: Candidate.t9LearnedBaseIndex - insertedVirtual,
                     text: entry.text,
@@ -300,7 +422,7 @@ public final class T9PersonalFrequencyStore {
         pendingSaveWorkItem = nil
         pendingSaveGeneration &+= 1
         hasPendingSave = false
-        cachedRawData = nil
+        cachedLegacyHash = nil
         cachedFileModDate = nil
         ioStateLock.unlock()
 
@@ -310,6 +432,7 @@ public final class T9PersonalFrequencyStore {
         }
         store = StoredData(seq: 0, entries: [])
         byDigits = [:]
+        byPinyin = [:]
         learnedWordsByDigits = [:]
         wordScores = [:]
         charScores = [:]
@@ -336,7 +459,7 @@ public final class T9PersonalFrequencyStore {
         ioStateLock.lock()
         let pending = hasPendingSave
         let lastModDate = cachedFileModDate
-        let lastRawData = cachedRawData
+        let lastLegacyHash = cachedLegacyHash
         ioStateLock.unlock()
         if pending {
             // In-memory state is strictly newer than what is currently on disk.
@@ -353,17 +476,20 @@ public final class T9PersonalFrequencyStore {
                let decoded = try? JSONDecoder().decode(StoredData.self, from: raw) {
                 ioStateLock.lock()
                 cachedFileModDate = modDate
-                cachedRawData = raw
                 ioStateLock.unlock()
-                store = decoded
+                let sanitized = sanitizeLoadedStore(decoded)
+                store = sanitized.store
                 rebuildIndexes()
+                if sanitized.didRemoveInvalid {
+                    scheduleSave()
+                }
                 return
             }
             // One-time migration from legacy UserDefaults if file doesn't exist yet.
             if lastModDate == nil,
                let legacy = defaults.data(forKey: Key.legacyEntries),
                let decoded = try? JSONDecoder().decode(StoredData.self, from: legacy) {
-                store = decoded
+                store = sanitizeLoadedStore(decoded).store
                 rebuildIndexes()
                 scheduleSave()
                 return
@@ -371,7 +497,7 @@ public final class T9PersonalFrequencyStore {
             if lastModDate != nil {
                 ioStateLock.lock()
                 cachedFileModDate = nil
-                cachedRawData = nil
+                cachedLegacyHash = nil
                 ioStateLock.unlock()
                 store = StoredData(seq: 0, entries: [])
                 byDigits = [:]
@@ -383,9 +509,10 @@ public final class T9PersonalFrequencyStore {
         }
 
         let raw = defaults.data(forKey: Key.legacyEntries)
-        if raw == lastRawData { return }
+        let currentHash = raw?.hashValue
+        if currentHash == lastLegacyHash { return }
         ioStateLock.lock()
-        cachedRawData = raw
+        cachedLegacyHash = currentHash
         ioStateLock.unlock()
         guard let raw, let decoded = try? JSONDecoder().decode(StoredData.self, from: raw) else {
             store = StoredData(seq: 0, entries: [])
@@ -395,18 +522,41 @@ public final class T9PersonalFrequencyStore {
             charScores = [:]
             return
         }
-        store = decoded
+        let sanitized = sanitizeLoadedStore(decoded)
+        store = sanitized.store
         rebuildIndexes()
+        if sanitized.didRemoveInvalid {
+            scheduleSave()
+        }
+    }
+
+    /// Automatically purges any legacy corrupted or overlong entries (e.g. from stale async decode
+    /// races or >5-char one-off sentences) so existing user lexicons self-heal on load.
+    private func sanitizeLoadedStore(_ decoded: StoredData) -> (store: StoredData, didRemoveInvalid: Bool) {
+        let validEntries = decoded.entries.filter {
+            Self.isValidEntry(digits: $0.digits, text: $0.text, reading: $0.reading)
+        }
+        guard validEntries.count != decoded.entries.count else {
+            return (decoded, false)
+        }
+        return (StoredData(seq: decoded.seq + 1, entries: validEntries), true)
     }
 
     private func rebuildIndexes(now: TimeInterval = Date().timeIntervalSince1970) {
         var digitMap: [String: [Entry]] = [:]
+        var pinyinMap: [String: [Entry]] = [:]
         var wordEdgeMap: [String: [Entry]] = [:]
         var words: [String: Double] = [:]
         var chars: [Character: Double] = [:]
         for entry in store.entries {
             let eff = entry.effectiveScore(now: now)
             digitMap[entry.digits, default: []].append(entry)
+            if let reading = entry.reading, !reading.isEmpty {
+                let pyKey = Self.normalizedPinyinKey(reading)
+                if !pyKey.isEmpty {
+                    pinyinMap[pyKey, default: []].append(entry)
+                }
+            }
             let isPureIdeographic = entry.text.unicodeScalars.allSatisfy { $0.properties.isIdeographic }
             if isPureIdeographic {
                 if entry.text.count == 1, let ch = entry.text.first {
@@ -428,6 +578,9 @@ public final class T9PersonalFrequencyStore {
         for key in digitMap.keys {
             digitMap[key]?.sort(by: sortEntries)
         }
+        for key in pinyinMap.keys {
+            pinyinMap[key]?.sort(by: sortEntries)
+        }
         for key in wordEdgeMap.keys {
             wordEdgeMap[key]?.sort(by: sortEntries)
             if let list = wordEdgeMap[key], list.count > 4 {
@@ -435,6 +588,7 @@ public final class T9PersonalFrequencyStore {
             }
         }
         byDigits = digitMap
+        byPinyin = pinyinMap
         learnedWordsByDigits = wordEdgeMap
         wordScores = words
         charScores = chars
@@ -497,9 +651,10 @@ public final class T9PersonalFrequencyStore {
 
         ioStateLock.lock()
         if generation == pendingSaveGeneration {
-            cachedRawData = encoded
             if wroteToFile {
                 cachedFileModDate = writtenModDate
+            } else {
+                cachedLegacyHash = encoded.hashValue
             }
             hasPendingSave = false
             pendingSaveWorkItem = nil

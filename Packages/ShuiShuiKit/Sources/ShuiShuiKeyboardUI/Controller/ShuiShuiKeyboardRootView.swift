@@ -43,7 +43,6 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
     private let personalPredictions: PersonalPredictionStore
     private let t9PersonalFreq: T9PersonalFrequencyStore
     private var t9PartialPhraseBuffer: (digits: String, text: String, readings: [String])?
-    private var t9RimePartialPrefix: (digits: String, text: String, readings: [String])?
     private let contactLexiconStore: ContactLexiconStore
     private var lastCommittedChineseWord: String?
     private let pinHaptic = UIImpactFeedbackGenerator(style: .light)
@@ -73,6 +72,17 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
     private var lastSingleDeletedCommitted = ""
     private var lastSingleDeletedComposing: (mode: InputMode, text: String)?
     private var clearUndoSnapshot: ClearUndoSnapshot?
+    private var activeMarkedText = ""
+
+    private struct PendingCommitUndo {
+        let committedText: String
+        var remainingCharsToDelete: Int
+        let committedAt: ContinuousClock.Instant
+        let t9Records: [(digits: String, text: String, reading: String?, wasCorrection: Bool)]
+        let transition: (from: String, to: String)?
+        let usedStandaloneEngine: Bool
+    }
+    private var pendingCommitUndo: PendingCommitUndo?
 
     private static let otpLastHandledChangeCountKey = "otp.clipboard.lastChangeCount"
     private static let otpExpiryInterval: TimeInterval = 180
@@ -107,7 +117,7 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
     private var activeSchema: String? {
         if isStandaloneT9Active { return nil }
         return mode == .pinyin26
-            ? preferences.pinyinCorrectionStrength.pinyinSchema
+            ? preferences.pinyinScheme.rimeSchemaID(correctionStrength: preferences.pinyinCorrectionStrength)
             : mode.rimeSchemaID
     }
     private let t9Session = T9PinyinSession()
@@ -121,6 +131,9 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
     private var isWarmingUpEngine: Bool = false
     private var pendingWarmupSchemaID: String?
     private var warmedSchemaID: String?
+    private let deviceModel = DeviceLanguageModel()
+    private var onDeviceInputTask: Task<Void, Never>?
+    private var onDevicePredictionTask: Task<Void, Never>?
 
     private enum PendingColdStartEvent {
         case character(String, LetterTouch?)
@@ -156,9 +169,11 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
     // Lazy drawers (allocated on demand & discarded on memory warning)
     private var candidateDrawer: CandidateDrawerView?
     private var numberPadDrawer: NumberPadDrawerView?
+    private var qwertySymbolDrawer: QwertySymbolDrawerView?
     private var gridDrawers: [TopBarDrawerKind: SymbolDrawerView] = [:]
     private var textListDrawer: TextListDrawerView?
     private var quickSettingsDrawer: QuickSettingsDrawerView?
+    private var usesQwertySymbolDrawer: Bool { mode != .t9 }
 
     private var enabledModes: [InputMode]
     private var mode: InputMode
@@ -177,7 +192,6 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
     private var prediction: (word: String, items: [Candidate])?
     private var predictionSetAt: ContinuousClock.Instant?
     private var predictionContextBeforeInsert: String?
-    private(set) var pendingPrediction: Task<Void, Never>?
     private var documentID: UUID?
     private var currentReturnKeyType: UIReturnKeyType = .default
     private(set) var composition: CompositionState = .empty {
@@ -190,6 +204,9 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         didSet {
             if oldValue == .clipboard && activeDrawer != .clipboard {
                 ClipboardHub.stopIfInitialized()
+            }
+            if oldValue == .candidates && activeDrawer != .candidates {
+                candidateDrawer?.resetSingleCharFilter()
             }
         }
     }
@@ -213,7 +230,8 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         self.phraseStore = phraseStore
         self.pinnedStore = pinnedStore
         self.personalPredictions = personalPredictions ?? PersonalPredictionStore(defaults: preferences.storageDefaults)
-        self.t9PersonalFreq = T9PersonalFrequencyStore(defaults: preferences.storageDefaults)
+        self.t9PersonalFreq = (engine as? StandaloneChineseEngine)?.sharedPersonalFrequencyStore
+            ?? T9PersonalFrequencyStore(defaults: preferences.storageDefaults)
         self.contactLexiconStore = contactLexiconStore ?? ContactLexiconStore(defaults: preferences.storageDefaults)
         self.cloud = cloud ?? CloudSuggestionSession()
         let initialMode = preferences.currentMode
@@ -295,7 +313,7 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
                     shiftState: .off,
                     isComposing: false,
                     composingText: "",
-                    pinyinScheme: .full,
+                    pinyinScheme: preferences.pinyinScheme,
                     activePunctuation: nil,
                     returnKeyType: self.currentReturnKeyType,
                     theme: self.currentTheme
@@ -328,6 +346,12 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
                     pinyin: preferences.candidateMode == .online,
                     prediction: preferences.predictionMode == .online
                 )
+            }
+            if preferences.candidateMode == .onDevice || preferences.predictionMode == .onDevice {
+                let model = self.deviceModel
+                Task.detached(priority: .utility) {
+                    await model.warmUp()
+                }
             }
         }
         DispatchQueue.global(qos: .userInitiated).async {
@@ -463,6 +487,9 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         }
         engine.setOption("emoji", value: preferences.enableEmojiCandidates)
         engine.setOption("traditionalization", value: preferences.traditionalChinese)
+        engine.setOption("fuzzy_pinyin", value: preferences.enableFuzzyPinyin)
+        engine.setOption("sentence_first", value: preferences.decodingProfile == .sentence)
+        engine.setPrecedingContext(precedingChineseContext)
     }
 
     public func flushUserDictionaryNow() {
@@ -491,6 +518,14 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
     public func handleMemoryWarning() {
         prewarmAlternateKeyboardTask?.cancel()
         prewarmAlternateKeyboardTask = nil
+        onDeviceInputTask?.cancel()
+        onDeviceInputTask = nil
+        onDevicePredictionTask?.cancel()
+        onDevicePredictionTask = nil
+        let model = self.deviceModel
+        Task.detached(priority: .utility) {
+            await model.unload()
+        }
         dismissCandidatePinPopover()
         panelTransitionAnimator.cancelActiveTransition()
         endSuggestionSession()
@@ -517,10 +552,9 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
             warmedSchemaID = nil
             t9Session.reset()
             t9PartialPhraseBuffer = nil
-            t9RimePartialPrefix = nil
             composition = .empty
-            engine.handleMemoryWarning()
         }
+        engine.handleMemoryWarning()
         t9PersonalFreq.flushPendingSave()
         applyThemeAndRefresh()
     }
@@ -546,9 +580,42 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
             if !isStandaloneT9Active, engine.isReady {
                 engine.setOption("emoji", value: preferences.enableEmojiCandidates)
                 engine.setOption("traditionalization", value: preferences.traditionalChinese)
+                engine.setOption("fuzzy_pinyin", value: preferences.enableFuzzyPinyin)
+        engine.setOption("sentence_first", value: preferences.decodingProfile == .sentence)
+                engine.setPrecedingContext(precedingChineseContext)
             }
         }
         applyThemeAndRefresh()
+    }
+
+    /// Forces a full visual, layout, and glass-backdrop refresh after iOS detaches and re-attaches
+    /// the keyboard extension's view to a new remote hosting window (e.g. during a system screenshot).
+    public func recoverAfterWindowReattach() {
+        panelTransitionAnimator.cancelActiveTransition()
+        isHidden = false
+        alpha = 1
+        topBar.isHidden = false
+        topBar.alpha = 1
+        bodyContainer.isHidden = false
+        bodyContainer.alpha = 1
+        if gridBackdrop != nil {
+            gridBackdrop?.removeFromSuperview()
+            gridBackdrop = nil
+        }
+        applyThemeAndRefresh()
+        setNeedsLayout()
+        layoutIfNeeded()
+        topBar.setNeedsLayout()
+        topBar.layoutIfNeeded()
+        topBar.layer.setNeedsDisplay()
+        if let active = panelView(for: currentPanelIdentity) {
+            active.isHidden = false
+            active.alpha = 1
+            active.setNeedsLayout()
+            active.layoutIfNeeded()
+            active.layer.setNeedsDisplay()
+        }
+        layer.setNeedsDisplay()
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -614,6 +681,11 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
 
     private func activeTouchKeyboardView() -> BaseTouchKeyboardView? {
         if let activeDrawer {
+            if usesQwertySymbolDrawer,
+               (activeDrawer == .numbers || activeDrawer == .symbols),
+               let qwertySymbolDrawer, !qwertySymbolDrawer.isHidden {
+                return qwertySymbolDrawer
+            }
             if activeDrawer == .numbers, let numberPadDrawer, !numberPadDrawer.isHidden {
                 return numberPadDrawer
             }
@@ -644,6 +716,7 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         qwertyView?.frame = bodyBounds
         candidateDrawer?.frame = bodyBounds
         numberPadDrawer?.frame = bodyBounds
+        qwertySymbolDrawer?.frame = bodyBounds
         for drawer in gridDrawers.values { drawer.frame = bodyBounds }
         textListDrawer?.frame = bodyBounds
         quickSettingsDrawer?.frame = bodyBounds
@@ -657,8 +730,17 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         var contentSurface: UIView?
         if let activeDrawer {
             switch activeDrawer {
-            case .numbers: keyboard = numberPadDrawer
-            case .symbols, .emoji:
+            case .numbers:
+                keyboard = usesQwertySymbolDrawer ? qwertySymbolDrawer : numberPadDrawer
+            case .symbols:
+                if usesQwertySymbolDrawer {
+                    keyboard = qwertySymbolDrawer
+                } else {
+                    let drawer = gridDrawers[activeDrawer]
+                    keyboard = drawer?.keyLayout
+                    contentSurface = drawer?.symbolCandidates
+                }
+            case .emoji:
                 let drawer = gridDrawers[activeDrawer]
                 keyboard = drawer?.keyLayout
                 contentSurface = drawer?.symbolCandidates
@@ -754,9 +836,13 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         let hapticStrength = preferences.hapticStrength
         let sound = preferences.enableKeySound
         let soundVolume = preferences.keySoundVolume
+        let soundStyle = preferences.keySoundStyle
+        let soundEQ = preferences.keySoundEQ
         let fullAccess = hasFullAccessProvider()
         HapticController.shared.refreshAudioKeepAlive(
             soundEnabled: sound,
+            soundStyle: soundStyle,
+            soundEQ: soundEQ,
             hasFullAccess: fullAccess
         )
         let trackpad = preferences.enableSpaceTrackpad
@@ -776,6 +862,15 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
             numberPadDrawer.soundEnabled = sound
             numberPadDrawer.soundVolume = soundVolume
             numberPadDrawer.hasFullAccess = fullAccess
+        }
+        if let qwertySymbolDrawer {
+            qwertySymbolDrawer.flickEnabled = flick
+            qwertySymbolDrawer.trackpadEnabled = trackpad
+            qwertySymbolDrawer.hapticsEnabled = haptics
+            qwertySymbolDrawer.hapticStrength = hapticStrength
+            qwertySymbolDrawer.soundEnabled = sound
+            qwertySymbolDrawer.soundVolume = soundVolume
+            qwertySymbolDrawer.hasFullAccess = fullAccess
         }
         for grid in gridDrawers.values {
             grid.syncTouchSettings(
@@ -814,8 +909,9 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         case .drawer(let drawer):
             switch drawer {
             case .candidates: return candidateDrawer
-            case .numbers: return numberPadDrawer
-            case .symbols, .emoji: return gridDrawers[drawer]
+            case .numbers: return usesQwertySymbolDrawer ? qwertySymbolDrawer : numberPadDrawer
+            case .symbols: return usesQwertySymbolDrawer ? qwertySymbolDrawer : gridDrawers[drawer]
+            case .emoji: return gridDrawers[drawer]
             case .clipboard, .phrases: return textListDrawer
             case .quickSettings: return quickSettingsDrawer
             }
@@ -882,7 +978,8 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
                         enableEmoji: preferences.enableEmojiCandidates,
                         traditionalChinese: preferences.traditionalChinese,
                         personalFrequency: t9PersonalFreq,
-                        personalPredictions: personalPredictions
+                        personalPredictions: personalPredictions,
+                        decodingProfile: preferences.decodingProfile
                     )
                 } else {
                     expanded = engine.fetchCandidates(offset: 0, limit: 40)
@@ -900,13 +997,38 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
                     pinnedTexts: Set(pinned)
                 )
             case .numbers:
-                numberPadDrawer?.apply(
-                    theme: currentTheme,
-                    isComposing: composition.isComposing,
-                    returnKeyType: currentReturnKeyType,
-                    isEnglish: mode == .english
-                )
-            case .symbols, .emoji:
+                if usesQwertySymbolDrawer {
+                    qwertySymbolDrawer?.apply(
+                        mode: mode,
+                        theme: currentTheme,
+                        isComposing: composition.isComposing,
+                        returnKeyType: currentReturnKeyType
+                    )
+                } else {
+                    numberPadDrawer?.apply(
+                        theme: currentTheme,
+                        isComposing: composition.isComposing,
+                        returnKeyType: currentReturnKeyType,
+                        isEnglish: mode == .english
+                    )
+                }
+            case .symbols:
+                if usesQwertySymbolDrawer {
+                    qwertySymbolDrawer?.apply(
+                        mode: mode,
+                        theme: currentTheme,
+                        isComposing: composition.isComposing,
+                        returnKeyType: currentReturnKeyType
+                    )
+                } else {
+                    gridDrawers[activeDrawer]?.apply(
+                        theme: currentTheme,
+                        isComposing: composition.isComposing,
+                        returnKeyType: currentReturnKeyType,
+                        isEnglish: mode == .english
+                    )
+                }
+            case .emoji:
                 gridDrawers[activeDrawer]?.apply(
                     theme: currentTheme,
                     isComposing: composition.isComposing,
@@ -937,7 +1059,7 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
                 shiftState: shiftState,
                 isComposing: composition.isComposing,
                 composingText: composition.preedit,
-                pinyinScheme: .full,
+                pinyinScheme: preferences.pinyinScheme,
                 activePunctuation: currentMultiTapEngine.activeSymbol,
                 returnKeyType: currentReturnKeyType,
                 theme: currentTheme
@@ -997,6 +1119,51 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
                       verificationCode: activeVerificationCode,
                       pinnedTexts: Set(pinned),
                       t9PreeditSegments: t9Segments)
+        syncMarkedTextWithProxy()
+    }
+
+    private func syncMarkedTextWithProxy() {
+        guard let proxy = textProxyProvider?() else { return }
+        if preferences.enableInlineMarkedText, composition.isComposing, !displayedComposition.preedit.isEmpty {
+            let desired = displayedComposition.preedit
+            if desired != activeMarkedText {
+                let nsLen = (desired as NSString).length
+                proxy.setMarkedText(desired, selectedRange: NSRange(location: nsLen, length: 0))
+                activeMarkedText = desired
+            }
+        } else if !activeMarkedText.isEmpty {
+            proxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
+            proxy.unmarkText()
+            activeMarkedText = ""
+        }
+    }
+
+    private func consumePendingCommitUndo(deletedChars: Int) {
+        guard deletedChars > 0, var undo = pendingCommitUndo else { return }
+        if (ContinuousClock.now - undo.committedAt) > .seconds(6) {
+            pendingCommitUndo = nil
+            return
+        }
+        undo.remainingCharsToDelete -= deletedChars
+        if undo.remainingCharsToDelete <= 0 {
+            pendingCommitUndo = nil
+            for item in undo.t9Records {
+                t9PersonalFreq.undoSelection(
+                    digits: item.digits,
+                    text: item.text,
+                    reading: item.reading,
+                    wasCorrection: item.wasCorrection
+                )
+            }
+            if let tr = undo.transition {
+                personalPredictions.undoTransition(from: tr.from, to: tr.to)
+            }
+            if undo.usedStandaloneEngine {
+                (engine as? StandaloneChineseEngine)?.undoLastLearnedCommit(matchingText: undo.committedText)
+            }
+        } else {
+            pendingCommitUndo = undo
+        }
     }
 
     private var currentPinRawCode: String? {
@@ -1068,6 +1235,8 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
 
     private func insertToProxy(_ text: String) {
         guard !text.isEmpty, let proxy = textProxyProvider?() else { return }
+        // UIKit replaces active marked text automatically when insertText is called.
+        activeMarkedText = ""
         proxy.insertText(text)
         recordInsertedText(text)
     }
@@ -1152,34 +1321,22 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         }
     }
 
-    private func schedulePredictionsAfterSpace(_ word: String) {
-        guard preferences.predictionMode != .off, !word.isEmpty, allowsSuggestions,
-              let id = documentID else { return }
-        // Leave the first keystroke of the next word free of prediction work.
-        // A new composition or a change of document cancels this task.
-        pendingPrediction = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-            guard !Task.isCancelled, let self else { return }
-            pendingPrediction = nil
-            guard qwertyView?.hasTypingTouch != true, !composition.isComposing, activeDrawer == nil,
-                  allowsSuggestions, let proxy = textProxyProvider?(), proxy.safeDocumentIdentifier == id,
-                  proxy.selectedText?.isEmpty != false,
-                  proxy.documentContextBeforeInput?.hasSuffix(word) != false else { return }
-            preparePredictions(after: word)
-            if prediction != nil { refreshTopBar() }
-        }
-    }
-
-    private func recordChineseWordTransition(_ word: String) {
+    @discardableResult
+    private func recordChineseWordTransition(_ word: String) -> (from: String, to: String)? {
         guard allowsSuggestions, !word.isEmpty,
               word.unicodeScalars.allSatisfy({ $0.properties.isIdeographic }) else {
             lastCommittedChineseWord = nil
-            return
+            return nil
         }
+        let recorded: (from: String, to: String)?
         if let previous = lastCommittedChineseWord {
             personalPredictions.recordTransition(from: previous, to: word)
+            recorded = (previous, word)
+        } else {
+            recorded = nil
         }
         lastCommittedChineseWord = word
+        return recorded
     }
 
     private func onlinePredictionQuery(after word: String, contextBeforeInsert: String? = nil) -> String {
@@ -1209,10 +1366,13 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         }
         let longContext = onlinePredictionQuery(after: word, contextBeforeInsert: contextBeforeInsert)
         let personal = personalPredictions.predictions(after: word)
+        let punct = WordPrediction.punctuation(after: longContext)
         let longBuiltIn = longContext != word ? WordPrediction.local(after: longContext) : []
         let builtIn = WordPrediction.local(after: word)
         var seen = Set<String>()
-        let mergedTexts = (personal + longBuiltIn + builtIn).filter { seen.insert($0).inserted }
+        // Place high-confidence punctuation suggestions right after top personal prediction (or at slot 0).
+        let mergedTexts = (Array(personal.prefix(1)) + punct + Array(personal.dropFirst(1)) + longBuiltIn + builtIn)
+            .filter { seen.insert($0).inserted }
         let items = mergedTexts.enumerated().map {
             Candidate(index: -200 - $0.offset, text: $0.element)
         }
@@ -1224,7 +1384,9 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
             cloud.predict(after: longContext, local: items, allowed: cloudPermission(prediction: true)) { [weak self] in
                 self?.acceptCloudResults()
             }
-        case .local, .onDevice, .off: break
+        case .onDevice:
+            scheduleOnDevicePrediction(after: word, context: longContext, local: items)
+        case .local, .off: break
         }
     }
 
@@ -1234,7 +1396,9 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
               let before = proxy.documentContextBeforeInput else { return "" }
         var scalars: [Unicode.Scalar] = []
         for scalar in before.unicodeScalars.reversed() {
-            guard scalar.properties.isIdeographic else { break }
+            let v = scalar.value
+            let isDigit = (48...57).contains(v) || (0xFF10...0xFF19).contains(v)
+            guard scalar.properties.isIdeographic || isDigit else { break }
             scalars.append(scalar)
             if scalars.count == 4 { break }
         }
@@ -1242,9 +1406,92 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         return String(String.UnicodeScalarView(scalars.reversed()))
     }
 
+    private func scheduleOnDeviceInputRerank(for snapshot: CompositionState) {
+        onDeviceInputTask?.cancel()
+        onDeviceInputTask = nil
+        guard (mode == .t9 || mode == .pinyin26),
+              allowsSuggestions,
+              !snapshot.candidates.isEmpty else { return }
+
+        let expectedPreedit = snapshot.preedit
+        let expectedCandidates = snapshot.candidates
+        let expectedDocID = documentID
+        let context = precedingChineseContext
+        let recall: DeviceLanguageModel.Recall
+        if mode == .pinyin26 && !preferences.pinyinScheme.isDoublePinyin {
+            let compact = expectedPreedit.replacingOccurrences(of: " ", with: "")
+            recall = .pinyin(compact)
+        } else {
+            recall = .pool(expectedCandidates)
+        }
+        let model = self.deviceModel
+        onDeviceInputTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(8)) } catch { return }
+            guard !Task.isCancelled else { return }
+            let expires = ContinuousClock.now + .milliseconds(80)
+            let reranked = await model.rank(
+                expectedCandidates,
+                context: context,
+                for: .input,
+                recall: recall,
+                expires: expires
+            )
+            guard !Task.isCancelled, reranked != expectedCandidates else { return }
+            await MainActor.run { [weak self] in
+                guard let self,
+                      self.documentID == expectedDocID,
+                      self.preferences.candidateMode == .onDevice,
+                      self.composition.isComposing,
+                      self.composition.preedit == expectedPreedit,
+                      self.composition.candidates == expectedCandidates,
+                      self.canRefreshSuggestions else { return }
+                self.composition = CompositionState(
+                    preedit: self.composition.preedit,
+                    committedText: nil,
+                    candidates: reranked,
+                    hasMoreCandidates: self.composition.hasMoreCandidates
+                )
+                if self.activeDrawer == .candidates {
+                    self.refreshInput()
+                } else {
+                    self.refreshTopBar()
+                }
+            }
+        }
+    }
+
+    private func scheduleOnDevicePrediction(after word: String, context: String, local items: [Candidate]) {
+        onDevicePredictionTask?.cancel()
+        onDevicePredictionTask = nil
+        guard allowsSuggestions, !context.isEmpty else { return }
+
+        let expectedDocID = documentID
+        let model = self.deviceModel
+        onDevicePredictionTask = Task { [weak self] in
+            let expires = ContinuousClock.now + .milliseconds(80)
+            let reranked = await model.rank(
+                items,
+                context: context,
+                for: .prediction,
+                expires: expires
+            )
+            guard !Task.isCancelled, reranked != items else { return }
+            await MainActor.run { [weak self] in
+                guard let self,
+                      self.documentID == expectedDocID,
+                      self.preferences.predictionMode == .onDevice,
+                      !self.composition.isComposing,
+                      self.prediction?.word == word,
+                      self.canRefreshSuggestions else { return }
+                self.prediction = (word, reranked)
+                self.refreshTopBar()
+            }
+        }
+    }
+
     public func endSuggestionSession() {
-        pendingPrediction?.cancel()
-        pendingPrediction = nil
+        onDevicePredictionTask?.cancel()
+        onDevicePredictionTask = nil
         cloudInsertIndex = nil
         cloud.reset()
         prediction = nil
@@ -1266,6 +1513,8 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         if documentID != id {
             dismissCandidatePinPopover()
             documentID = id
+            activeMarkedText = ""
+            pendingCommitUndo = nil
             clearUndoSnapshot = nil
             recentInsertedTail.removeAll(keepingCapacity: true)
             lastCommittedChineseWord = nil
@@ -1311,9 +1560,13 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         t9View?.isHidden = (activeDrawer != nil) || (mode != .t9)
         qwertyView?.isHidden = (activeDrawer != nil) || (mode == .t9)
 
+        let showQwertySym = usesQwertySymbolDrawer && (activeDrawer == .numbers || activeDrawer == .symbols)
         candidateDrawer?.isHidden = (activeDrawer != .candidates)
-        numberPadDrawer?.isHidden = (activeDrawer != .numbers)
-        for (kind, drawer) in gridDrawers { drawer.isHidden = activeDrawer != kind }
+        numberPadDrawer?.isHidden = (activeDrawer != .numbers) || usesQwertySymbolDrawer
+        qwertySymbolDrawer?.isHidden = !showQwertySym
+        for (kind, drawer) in gridDrawers {
+            drawer.isHidden = (activeDrawer != kind) || (kind == .symbols && usesQwertySymbolDrawer)
+        }
         textListDrawer?.isHidden = (activeDrawer != .clipboard && activeDrawer != .phrases)
         quickSettingsDrawer?.isHidden = (activeDrawer != .quickSettings)
     }
@@ -1321,6 +1574,7 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
     private func clearTransientDrawers() {
         candidateDrawer?.removeFromSuperview(); candidateDrawer = nil
         numberPadDrawer?.removeFromSuperview(); numberPadDrawer = nil
+        qwertySymbolDrawer?.removeFromSuperview(); qwertySymbolDrawer = nil
         for drawer in gridDrawers.values { drawer.removeFromSuperview() }
         gridDrawers.removeAll()
         textListDrawer?.removeFromSuperview(); textListDrawer = nil
@@ -1368,7 +1622,6 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         resetMultiTap()
         t9Session.reset()
         t9PartialPhraseBuffer = nil
-        t9RimePartialPrefix = nil
         if mode != .english { lastChineseMode = mode }
         mode = newMode
         if mode != .english { lastChineseMode = mode }
@@ -1402,8 +1655,12 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
             insertToProxy(first.text)
         } else if let first = displayedComposition.candidates.first, first.index > 0 {
             let selection = engine.selectCandidate(at: first.index)
-            if let text = selection.committedText { insertToProxy(text) }
-            if selection.isComposing, let rest = engine.commitComposition() { insertToProxy(rest) }
+            if let text = selection.committedText {
+                insertToProxy(text)
+            }
+            if selection.isComposing, let rest = engine.commitComposition() {
+                insertToProxy(rest)
+            }
         } else if !isStandaloneT9Active, let committed = engine.commitComposition(), !committed.isEmpty {
             insertToProxy(committed)
         } else if let first = composition.candidates.first {
@@ -1417,7 +1674,6 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         }
         t9Session.reset()
         t9PartialPhraseBuffer = nil
-        t9RimePartialPrefix = nil
         composition = .empty
     }
 
@@ -1445,6 +1701,8 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         session: T9PinyinSession,
         precedingContext: String,
         correctionStrength: CorrectionStrength,
+        decodingProfile: DecodingProfile,
+        abbreviationMode: T9AbbreviationMode,
         freqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot,
         predSnapshot: PersonalPredictionStore.DecodeSnapshot,
         isCancelled: () -> Bool
@@ -1461,6 +1719,7 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
                 traditionalChinese: traditionalChinese,
                 personalFreqSnapshot: freqSnapshot,
                 personalPredSnapshot: predSnapshot,
+                decodingProfile: decodingProfile,
                 isCancelled: isCancelled
             )
             if isCancelled() { return nil }
@@ -1479,76 +1738,48 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
             engine.setOption("emoji", value: enableEmoji)
             engine.setOption("traditionalization", value: traditionalChinese)
             if isCancelled() { return nil }
-
-            let query = session.rimeQueryString()
-            raw = engine.replaceComposition(with: query)
+            raw = engine.replaceComposition(with: session.rimeQueryString())
             if isCancelled() { return nil }
-
-            candidates = raw.committedText == nil
-                ? session.rankedCandidates(
-                    raw.candidates,
-                    precedingContext: precedingContext,
-                    personalFreqSnapshot: freqSnapshot,
-                    personalPredSnapshot: predSnapshot,
-                    isCancelled: isCancelled
-                  )
-                : raw.candidates
-            if isCancelled() { return nil }
+            candidates = raw.candidates
         }
 
         let didTriggerAbbreviationProbe: Bool
         if raw.committedText == nil,
-           candidates.first?.isT9Sentence != true {
-            // 1. Zero-Rime-roundtrip local lookup for full_syllable + trailing_initial abbreviations.
+           abbreviationMode != .fullOnly,
+           candidates.first?.isT9FullSentence != true {
             candidates = session.mergingLocalAbbreviationCandidates(
                 into: candidates,
                 precedingContext: precedingContext,
-                personalFreqSnapshot: freqSnapshot
+                personalFreqSnapshot: freqSnapshot,
+                decodingProfile: decodingProfile
             )
-            if candidates.contains(where: \.isT9Abbreviation) {
-                didTriggerAbbreviationProbe = true
-            } else if !standalone, !isCancelled(), let probe = session.abbreviationProbeQueries(rawPreedit: raw.preedit) {
-                // Rare fallback only when local index has no match (legacy Rime-backed mode only).
-                let query = session.rimeQueryString()
-                var probedCandidates: [Candidate] = []
-                for probeQuery in probe.queries {
-                    if isCancelled() { return nil }
-                    let snap = engine.replaceComposition(with: probeQuery)
-                    probedCandidates.append(contentsOf: snap.candidates.prefix(8))
-                }
-                if isCancelled() { return nil }
-                _ = engine.replaceComposition(with: query)
-                candidates = session.mergingAbbreviationCandidates(
-                    probedCandidates,
-                    expectedCharCount: probe.expectedCharCount,
-                    into: candidates,
-                    precedingContext: precedingContext
-                )
-                didTriggerAbbreviationProbe = candidates.contains(where: \.isT9Abbreviation)
-            } else {
-                didTriggerAbbreviationProbe = false
-            }
+            didTriggerAbbreviationProbe = candidates.contains(where: \.isT9Abbreviation)
         } else {
             didTriggerAbbreviationProbe = false
         }
         if isCancelled() { return nil }
 
-        if raw.committedText == nil, !didTriggerAbbreviationProbe {
+        if raw.committedText == nil,
+           abbreviationMode != .fullOnly,
+           !didTriggerAbbreviationProbe {
             candidates = session.mergingMixedAbbreviationCandidates(
                 into: candidates,
                 precedingContext: precedingContext,
                 personalFreqSnapshot: freqSnapshot,
                 personalPredSnapshot: predSnapshot,
+                decodingProfile: decodingProfile,
+                trailingInitialOnly: abbreviationMode == .trailingOnly,
                 isCancelled: isCancelled
             )
         }
         if isCancelled() { return nil }
 
-        if raw.committedText == nil {
+        if raw.committedText == nil, abbreviationMode == .mixed {
             candidates = session.mergingShortInitialCandidates(
                 into: candidates,
                 precedingContext: precedingContext,
-                personalFreqSnapshot: freqSnapshot
+                personalFreqSnapshot: freqSnapshot,
+                decodingProfile: decodingProfile
             )
         }
         if isCancelled() { return nil }
@@ -1564,6 +1795,9 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
             )
         }
         if isCancelled() { return nil }
+        if raw.committedText == nil {
+            candidates = session.applyingUnpinnedPreference(to: candidates)
+        }
         return T9DecodeResult(raw: raw, candidates: candidates)
     }
 
@@ -1611,7 +1845,6 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         if t9Session.isEmpty {
             invalidatePendingT9Decode()
             t9PartialPhraseBuffer = nil
-            t9RimePartialPrefix = nil
             if !isStandaloneT9Active {
                 engine.clearComposition()
             }
@@ -1628,6 +1861,8 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         let freqSnapshot = t9PersonalFreq.makeDecodeSnapshot()
         let predSnapshot = personalPredictions.makeDecodeSnapshot()
         let correctionStrength = preferences.effectiveT9CorrectionStrength
+        let decodingProfile = preferences.decodingProfile
+        let abbreviationMode = preferences.t9AbbreviationMode
         let enableEmoji = preferences.enableEmojiCandidates
         let traditionalChinese = preferences.traditionalChinese
         let schemaID = activeSchema
@@ -1660,6 +1895,8 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
                     session: sessionCopy,
                     precedingContext: context,
                     correctionStrength: correctionStrength,
+                    decodingProfile: decodingProfile,
+                    abbreviationMode: abbreviationMode,
                     freqSnapshot: freqSnapshot,
                     predSnapshot: predSnapshot,
                     isCancelled: { !genBox.isCurrent(gen) }
@@ -1687,6 +1924,8 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
             session: t9Session,
             precedingContext: context,
             correctionStrength: correctionStrength,
+            decodingProfile: decodingProfile,
+            abbreviationMode: abbreviationMode,
             freqSnapshot: freqSnapshot,
             predSnapshot: predSnapshot,
             isCancelled: { false }
@@ -1700,13 +1939,26 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
             : nil
         if let committed = state.committedText, !committed.isEmpty {
             insertToProxy(committed)
-            recordChineseWordTransition(committed)
+            let recordedTransition = recordChineseWordTransition(committed)
+            if afterSelection {
+                pendingCommitUndo = PendingCommitUndo(
+                    committedText: committed,
+                    remainingCharsToDelete: committed.count,
+                    committedAt: .now,
+                    t9Records: [],
+                    transition: recordedTransition,
+                    usedStandaloneEngine: true
+                )
+            } else {
+                pendingCommitUndo = nil
+            }
             scheduleUserDictionaryFlush()
+            if !isStandaloneT9Active && engine.isReady {
+                engine.setPrecedingContext(precedingChineseContext)
+            }
         }
         if mode == .pinyin26 {
             var nextState = state
-                .correctingPinyin(strength: preferences.pinyinCorrectionStrength, touches: pinyinTouches)
-                .preferringSentenceFinalParticle(precedingContext: precedingChineseContext)
                 .mergingMixedEnglishForPinyin(enabled: preferences.mixedEnglishInput)
                 .mergingBareAtEmailCandidates(beforeCursor: committedTextBeforeCursor)
             if !preferences.pinyinScheme.isDoublePinyin {
@@ -1716,13 +1968,17 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
         } else {
             composition = state
         }
+        onDeviceInputTask?.cancel()
+        onDeviceInputTask = nil
         if composition.isComposing {
             switch preferences.candidateMode {
             case .online:
                 cloud.update(mode: mode, composition: composition, allowed: cloudPermission(prediction: false)) { [weak self] in
                     self?.acceptCloudResults()
                 }
-            case .local, .onDevice: break
+            case .onDevice:
+                scheduleOnDeviceInputRerank(for: composition)
+            case .local: break
             }
         }
         let closingCandidatesDrawer = !composition.isComposing && activeDrawer == .candidates
@@ -1813,9 +2069,9 @@ public final class ShuiShuiKeyboardRootView: UIView, UIInputViewAudioFeedback {
 extension ShuiShuiKeyboardRootView: TopBarViewDelegate {
     public func topBarDidDismissPredictions() {
         let wasVisible = prediction != nil
-        guard wasVisible || pendingPrediction != nil else { return }
+        guard wasVisible else { return }
         endSuggestionSession()
-        if wasVisible { refreshTopBar() }
+        refreshTopBar()
     }
 
     public func topBarDidSelectMode(_ selected: InputMode) {
@@ -1841,12 +2097,22 @@ extension ShuiShuiKeyboardRootView: TopBarViewDelegate {
             if candidateDrawer == nil {
                 let view = CandidateDrawerView()
                 view.delegate = self
+                view.actionDelegate = self
                 bodyContainer.addSubview(view)
                 candidateDrawer = view
             }
 
         case .numbers:
-            if numberPadDrawer == nil {
+            if usesQwertySymbolDrawer {
+                if qwertySymbolDrawer == nil {
+                    let v = QwertySymbolDrawerView()
+                    v.delegate = self
+                    v.actionDelegate = self
+                    bodyContainer.addSubview(v)
+                    qwertySymbolDrawer = v
+                }
+                qwertySymbolDrawer?.setPage(.numbers)
+            } else if numberPadDrawer == nil {
                 let v = NumberPadDrawerView()
                 v.delegate = self
                 v.actionDelegate = self
@@ -1854,9 +2120,27 @@ extension ShuiShuiKeyboardRootView: TopBarViewDelegate {
                 numberPadDrawer = v
             }
 
-        case .symbols, .emoji:
+        case .symbols:
+            if usesQwertySymbolDrawer {
+                if qwertySymbolDrawer == nil {
+                    let v = QwertySymbolDrawerView()
+                    v.delegate = self
+                    v.actionDelegate = self
+                    bodyContainer.addSubview(v)
+                    qwertySymbolDrawer = v
+                }
+                qwertySymbolDrawer?.setPage(.more)
+            } else if gridDrawers[drawer] == nil {
+                let view = SymbolDrawerView(frame: .zero, emoji: false)
+                view.delegate = self
+                view.actionDelegate = self
+                bodyContainer.addSubview(view)
+                gridDrawers[drawer] = view
+            }
+
+        case .emoji:
             if gridDrawers[drawer] == nil {
-                let view = SymbolDrawerView(frame: .zero, emoji: drawer == .emoji)
+                let view = SymbolDrawerView(frame: .zero, emoji: true)
                 view.delegate = self
                 view.actionDelegate = self
                 bodyContainer.addSubview(view)
@@ -2013,12 +2297,29 @@ extension ShuiShuiKeyboardRootView: TopBarViewDelegate {
             let contextBeforeInsert = textProxyProvider?()?.documentContextBeforeInput
             endSuggestionSession()
             insertToProxy(item.text)
-            recordChineseWordTransition(item.text)
-            preparePredictions(after: item.text, contextBeforeInsert: contextBeforeInsert)
+            if !item.isURLCandidate {
+                let recordedTransition = recordChineseWordTransition(item.text)
+                if recordedTransition != nil {
+                    pendingCommitUndo = PendingCommitUndo(
+                        committedText: item.text,
+                        remainingCharsToDelete: item.text.count,
+                        committedAt: .now,
+                        t9Records: [],
+                        transition: recordedTransition,
+                        usedStandaloneEngine: false
+                    )
+                } else {
+                    pendingCommitUndo = nil
+                }
+                preparePredictions(after: item.text, contextBeforeInsert: contextBeforeInsert)
+            } else {
+                pendingCommitUndo = nil
+            }
             refreshTopBar()
             return
         }
         guard composition.isComposing else { return }
+        let hadStaleT9Candidates = (mode == .t9 && !viaSpace && t9PendingDecodeGeneration != nil)
         if viaSpace {
             flushPendingT9DecodeIfNeeded()
         } else if mode == .t9 {
@@ -2030,23 +2331,6 @@ extension ShuiShuiKeyboardRootView: TopBarViewDelegate {
                 ?? (activeDrawer == .candidates ? candidateDrawer?.displayedCandidates.first(where: { $0.index == index }) : nil)
                 ?? topBar.displayedCandidates.first(where: { $0.index == index }) else { return }
             let contextBeforeInsert = textProxyProvider?()?.documentContextBeforeInput
-            if mode == .t9, let rimePrefix = t9RimePartialPrefix {
-                t9RimePartialPrefix = nil
-                if !rimePrefix.text.isEmpty {
-                    insertToProxy(rimePrefix.text)
-                    recordChineseWordTransition(rimePrefix.text)
-                    if !rimePrefix.digits.isEmpty {
-                        if var buf = t9PartialPhraseBuffer {
-                            buf.digits += rimePrefix.digits
-                            buf.text += rimePrefix.text
-                            buf.readings.append(contentsOf: rimePrefix.readings)
-                            t9PartialPhraseBuffer = buf
-                        } else {
-                            t9PartialPhraseBuffer = rimePrefix
-                        }
-                    }
-                }
-            }
             if mode == .t9, item.isT9SentencePrefix {
                 // Partial commit of a synthesized T9 sentence prefix: insert prefix, consume its
                 // leading digits, and keep decoding the remaining digits with updated context.
@@ -2087,7 +2371,8 @@ extension ShuiShuiKeyboardRootView: TopBarViewDelegate {
                 return
             }
             let wasURL = isURLMode || item.isURLCandidate
-            if mode == .t9, !item.isMixedEnglish, !item.isT9TypoCorrection, !item.isT9EmojiCandidate {
+            var learnedT9Records: [(digits: String, text: String, reading: String?, wasCorrection: Bool)] = []
+            if mode == .t9, !hadStaleT9Candidates, !item.isMixedEnglish, !item.isT9TypoCorrection, !item.isT9EmojiCandidate {
                 let tailDigits = t9Session.fullDigitString
                 let wasCorrection = displayedComposition.candidates.first?.text != item.text
                 t9PersonalFreq.recordSelection(
@@ -2096,6 +2381,7 @@ extension ShuiShuiKeyboardRootView: TopBarViewDelegate {
                     reading: item.comment,
                     wasCorrection: wasCorrection
                 )
+                learnedT9Records.append((tailDigits, item.text, item.comment, wasCorrection))
                 // Auto-synthesize a 2..5 char personal phrase when the user built it via partial commits.
                 if let buf = t9PartialPhraseBuffer {
                     let combinedText = buf.text + item.text
@@ -2109,6 +2395,7 @@ extension ShuiShuiKeyboardRootView: TopBarViewDelegate {
                             reading: combinedReading,
                             wasCorrection: true
                         )
+                        learnedT9Records.append((combinedDigits, combinedText, combinedReading, true))
                     }
                     t9PartialPhraseBuffer = nil
                 }
@@ -2125,8 +2412,22 @@ extension ShuiShuiKeyboardRootView: TopBarViewDelegate {
             activeDrawer = nil
             insertToProxy(item.text)
             if !wasURL {
-                recordChineseWordTransition(item.text)
+                let recordedTransition = recordChineseWordTransition(item.text)
+                if !learnedT9Records.isEmpty || recordedTransition != nil {
+                    pendingCommitUndo = PendingCommitUndo(
+                        committedText: item.text,
+                        remainingCharsToDelete: item.text.count,
+                        committedAt: .now,
+                        t9Records: learnedT9Records,
+                        transition: recordedTransition,
+                        usedStandaloneEngine: false
+                    )
+                } else {
+                    pendingCommitUndo = nil
+                }
                 preparePredictions(after: item.text, contextBeforeInsert: contextBeforeInsert)
+            } else {
+                pendingCommitUndo = nil
             }
             applyThemeAndRefresh()
             return
@@ -2151,133 +2452,49 @@ extension ShuiShuiKeyboardRootView: TopBarViewDelegate {
             state = rawState
         }
         if mode == .t9 {
-            if state.isComposing {
-                let selectedPrefix = String(state.preedit.prefix(while: { !$0.isASCII }))
-                t9Session.syncAfterRimePartialCommit(remainingRimePreedit: state.preedit)
-                let remainingDigits = t9Session.fullDigitString
-                let consumedDigits = t9DigitsBeforeCommit.hasSuffix(remainingDigits)
-                    ? String(t9DigitsBeforeCommit.dropLast(remainingDigits.count))
-                    : ""
-                if !selectedPrefix.isEmpty {
-                    let prevDigits = t9RimePartialPrefix?.digits ?? ""
-                    let prevReadings = t9RimePartialPrefix?.readings ?? []
-                    let nextReadings = prevReadings + (t9SelectedReading.flatMap { $0.isEmpty ? nil : [$0] } ?? [])
-                    t9RimePartialPrefix = (
-                        digits: prevDigits + consumedDigits,
-                        text: selectedPrefix,
-                        readings: nextReadings
-                    )
-                }
-                let partialContext = selectedPrefix.isEmpty ? precedingChineseContext : selectedPrefix
-                let freqSnap = t9PersonalFreq.makeDecodeSnapshot()
-                let predSnap = personalPredictions.makeDecodeSnapshot()
-                var rankedPartial = t9Session.rankedCandidates(
-                    state.candidates,
-                    precedingContext: partialContext,
-                    personalFreqSnapshot: freqSnap,
-                    personalPredSnapshot: predSnap
-                )
-                if rankedPartial.first?.isT9Sentence != true {
-                    rankedPartial = t9Session.mergingLocalAbbreviationCandidates(
-                        into: rankedPartial,
-                        precedingContext: partialContext,
-                        personalFreqSnapshot: freqSnap
-                    )
-                }
-                rankedPartial = t9Session.mergingShortInitialCandidates(
-                    into: rankedPartial,
-                    precedingContext: partialContext,
-                    personalFreqSnapshot: freqSnap
-                )
-                rankedPartial = t9Session.mergingTypoCorrectionCandidates(
-                    into: rankedPartial,
-                    strength: preferences.effectiveT9CorrectionStrength,
-                    precedingContext: partialContext,
-                    personalFreqSnapshot: freqSnap,
-                    preserveAbbreviation: rankedPartial.contains(where: \.isT9Abbreviation)
-                )
-                let t9ContactMatches = contactLexiconStore.t9Matches(
-                    forDigits: remainingDigits,
-                    lockedPrefixes: t9Session.lockedSegments.map(\.pinyin)
-                )
-                if !t9ContactMatches.isEmpty {
-                    rankedPartial = rankedPartial.mergingContactMatches(
-                        t9ContactMatches,
-                        codeLength: remainingDigits.count
-                    )
-                }
-                rankedPartial = t9PersonalFreq.applyingLearnedPreferences(
-                    to: rankedPartial,
-                    digits: remainingDigits,
-                    lockedPrefixes: t9Session.lockedSegments.map(\.pinyin)
-                )
-                let remainingDisplay = t9Session.displayPreedit(candidateReading: rankedPartial.first?.comment)
-                let displayPreedit = selectedPrefix.isEmpty
-                    ? remainingDisplay
-                    : (remainingDisplay.isEmpty ? selectedPrefix : "\(selectedPrefix) \(remainingDisplay)")
-                let mapped = CompositionState(
-                    preedit: displayPreedit.isEmpty ? state.preedit : displayPreedit,
-                    committedText: state.committedText,
-                    candidates: rankedPartial,
-                    hasMoreCandidates: state.hasMoreCandidates
-                )
-                applyCompositionSnapshot(mapped, afterSelection: true)
-            } else {
-                let rimePrefix = t9RimePartialPrefix
-                t9RimePartialPrefix = nil
-                if let committed = state.committedText, !committed.isEmpty {
-                    let fullDigits = (rimePrefix?.digits ?? "") + t9DigitsBeforeCommit
-                    let fullReading: String?
-                    if let rimePrefix {
-                        let parts = rimePrefix.readings + (t9SelectedReading.flatMap { $0.isEmpty ? nil : [$0] } ?? [])
-                        fullReading = parts.isEmpty ? nil : parts.joined(separator: " ")
-                    } else {
-                        fullReading = t9SelectedReading
-                    }
-                    t9PersonalFreq.recordSelection(
-                        digits: fullDigits,
-                        text: committed,
-                        reading: fullReading,
-                        wasCorrection: t9WasCorrection || rimePrefix != nil
-                    )
-                    if let buf = t9PartialPhraseBuffer {
-                        let combinedText = buf.text + committed
-                        let combinedDigits = buf.digits + fullDigits
-                        if (2...5).contains(combinedText.count), (3...19).contains(combinedDigits.count) {
-                            let readings = buf.readings + (fullReading.map { [$0] } ?? [])
-                            let combinedReading = readings.isEmpty ? nil : readings.joined(separator: " ")
-                            t9PersonalFreq.recordSelection(
-                                digits: combinedDigits,
-                                text: combinedText,
-                                reading: combinedReading,
-                                wasCorrection: true
-                            )
-                        }
-                        t9PartialPhraseBuffer = nil
-                    }
-                } else {
-                    t9PartialPhraseBuffer = nil
-                }
+            t9PartialPhraseBuffer = nil
+            if !state.isComposing {
                 t9Session.reset()
-                applyCompositionSnapshot(state, afterSelection: true)
             }
-        } else {
-            applyCompositionSnapshot(state, afterSelection: true)
         }
+        applyCompositionSnapshot(state, afterSelection: true)
     }
 }
 
 // MARK: - KeyboardLayoutActionDelegate
 
 extension ShuiShuiKeyboardRootView: KeyboardLayoutActionDelegate {
+    private func prepareEmailSuffixPredictionsIfNeeded(afterInserted text: String, contextBeforeInsert: String?) {
+        guard text == "@", !composition.isComposing else { return }
+        let effectiveBefore: String
+        if let before = textProxyProvider?()?.documentContextBeforeInput, before.hasSuffix("@") {
+            effectiveBefore = before
+        } else if let prior = contextBeforeInsert, !prior.isEmpty {
+            effectiveBefore = prior + "@"
+        } else {
+            effectiveBefore = recentInsertedTail
+        }
+        let items = URLInputMatcher.emailSuffixCandidates(afterAtBeforeCursor: effectiveBefore)
+        guard !items.isEmpty else { return }
+        prediction = ("@", items)
+        predictionSetAt = .now
+        predictionContextBeforeInsert = contextBeforeInsert
+        refreshTopBar()
+    }
+
     private func insertDirectText(_ text: String, touch: LetterTouch? = nil) {
         dismissClearUndoIfNeeded()
+        pendingCommitUndo = nil
         guard let proxy = textProxyProvider?() else { return }
+        let contextBeforeInsert = text == "@" ? proxy.documentContextBeforeInput : nil
         if mode == .english {
-            englishTyping.insert(text, into: proxy, strength: preferences.englishCorrectionStrength, touch: touch)
+            _ = englishTyping.insert(text, into: proxy, strength: preferences.englishCorrectionStrength, touch: touch)
             recordInsertedText(text)
         } else {
             insertToProxy(text)
+        }
+        if text == "@" {
+            prepareEmailSuffixPredictionsIfNeeded(afterInserted: text, contextBeforeInsert: contextBeforeInsert)
         }
     }
 
@@ -2290,13 +2507,14 @@ extension ShuiShuiKeyboardRootView: KeyboardLayoutActionDelegate {
         defer { KeyboardPerfSignpost.end("KeystrokeDispatch", signpost) }
         dismissCandidatePinPopover()
         dismissClearUndoIfNeeded()
+        pendingCommitUndo = nil
         lastSpaceTapTime = 0
         resetMultiTap()
 
         if isFlick {
             if tryHandleURLInput(text) { return }
             let needsRefresh = composition.isComposing || prediction != nil
-            if prediction != nil || pendingPrediction != nil { endSuggestionSession() }
+            if prediction != nil { endSuggestionSession() }
             commitActiveCompositionIfNeeded()
             insertDirectText(text)
             if needsRefresh { refreshInput() }
@@ -2349,10 +2567,13 @@ extension ShuiShuiKeyboardRootView: KeyboardLayoutActionDelegate {
 
         ensureInputSchema()
         guard let scalar = text.lowercased().unicodeScalars.first?.value else { return }
-        if mode == .pinyin26 && pinyinTouches.count < 49 { pinyinTouches.append(touch) }
-        let rimeSignpost = KeyboardPerfSignpost.begin("RimeQuery")
+        if mode == .pinyin26 && pinyinTouches.count < 49 {
+            pinyinTouches.append(touch)
+            (engine as? StandaloneChineseEngine)?.setPinyinTouches(pinyinTouches)
+        }
+        let querySignpost = KeyboardPerfSignpost.begin("EngineQuery")
         let state = engine.processASCII(scalar)
-        KeyboardPerfSignpost.end("RimeQuery", rimeSignpost)
+        KeyboardPerfSignpost.end("EngineQuery", querySignpost)
         applyCompositionSnapshot(state)
     }
 
@@ -2365,7 +2586,7 @@ extension ShuiShuiKeyboardRootView: KeyboardLayoutActionDelegate {
 
     public func layoutDidTapMultiTapPunctuation() {
         dismissClearUndoIfNeeded(refresh: false)
-        if prediction != nil || pendingPrediction != nil { endSuggestionSession() }
+        if prediction != nil { endSuggestionSession() }
         commitActiveCompositionIfNeeded()
         let proxy = textProxyProvider?()
         let engine = currentMultiTapEngine
@@ -2402,20 +2623,7 @@ extension ShuiShuiKeyboardRootView: KeyboardLayoutActionDelegate {
             t9Session.appendSegmentSeparator()
             syncT9EngineAndRefresh()
         } else if isURLMode {
-            lastDeleteWasComposing = true
-            lastSingleDeletedComposing = (mode, urlBuffer)
-            var next = urlBuffer
-            next.removeLast()
-            if next.isEmpty {
-                applyURLBuffer("")
-            } else if urlContextPrefix.isEmpty, URLInputMatcher.shouldReturnToPinyin(buffer: next) {
-                urlBuffer = ""
-                ensureInputSchema()
-                let state = engine.replaceComposition(with: next)
-                applyCompositionSnapshot(state)
-            } else {
-                applyURLBuffer(next)
-            }
+            return
         } else if composition.isComposing {
             let state = engine.processASCII(UInt32(UnicodeScalar("'").value))
             applyCompositionSnapshot(state)
@@ -2474,6 +2682,7 @@ extension ShuiShuiKeyboardRootView: KeyboardLayoutActionDelegate {
 
     public func layoutDidMoveCursor(delta: Int) {
         dismissClearUndoIfNeeded()
+        pendingCommitUndo = nil
         recentInsertedTail.removeAll(keepingCapacity: true)
         lastCommittedChineseWord = nil
         lastSingleDeletedCommitted = ""
@@ -2483,6 +2692,33 @@ extension ShuiShuiKeyboardRootView: KeyboardLayoutActionDelegate {
         englishTyping.reset()
         lastSpaceTapTime = 0
         textProxyProvider?()?.adjustTextPosition(byCharacterOffset: delta)
+    }
+
+    public func layoutIsDeletingCommittedText() -> Bool {
+        !((isWaitingForEngineWarmup && !pendingColdStartEvents.isEmpty)
+            || (mode == .t9 && !t9Session.isEmpty)
+            || isURLMode
+            || composition.isComposing)
+    }
+
+    public func layoutDidDeleteCommittedRepeat() {
+        guard layoutIsDeletingCommittedText() else {
+            layoutDidDeleteSingle()
+            return
+        }
+        lastSpaceTapTime = 0
+        lastCommittedChineseWord = nil
+        lastSingleDeletedCommitted = ""
+        lastSingleDeletedComposing = nil
+        lastDeleteWasComposing = false
+        if mode == .english, let proxy = textProxyProvider?() {
+            if !recentInsertedTail.isEmpty { recentInsertedTail.removeLast() }
+            englishTyping.backspace(in: proxy)
+        } else {
+            if !recentInsertedTail.isEmpty { recentInsertedTail.removeLast() }
+            textProxyProvider?()?.deleteBackward()
+            consumePendingCommitUndo(deletedChars: 1)
+        }
     }
 
     public func layoutDidDeleteSingle() {
@@ -2541,6 +2777,7 @@ extension ShuiShuiKeyboardRootView: KeyboardLayoutActionDelegate {
                 lastSingleDeletedCommitted = textProxyProvider?()?.documentContextBeforeInput?.last.map(String.init) ?? ""
             }
             textProxyProvider?()?.deleteBackward()
+            consumePendingCommitUndo(deletedChars: 1)
         }
     }
 
@@ -2558,7 +2795,12 @@ extension ShuiShuiKeyboardRootView: KeyboardLayoutActionDelegate {
         if !pendingColdStartEvents.isEmpty {
             clearPendingColdStartEvents()
             composition = .empty
-            refreshInput()
+            if activeDrawer == .candidates {
+                activeDrawer = nil
+                showSelectedContent()
+            } else {
+                refreshInput()
+            }
             return
         }
         if composition.isComposing || !t9Session.isEmpty || isURLMode {
@@ -2572,14 +2814,20 @@ extension ShuiShuiKeyboardRootView: KeyboardLayoutActionDelegate {
             let savedRaw = deletedComposing?.text ?? fallbackRaw
             t9Session.reset()
             t9PartialPhraseBuffer = nil
-            t9RimePartialPrefix = nil
             engine.clearComposition()
             urlBuffer = ""
             urlContextPrefix = ""
             composition = .empty
+            if activeDrawer == .candidates {
+                activeDrawer = nil
+            }
             clearUndoSnapshot = savedRaw.isEmpty ? nil : .composing(mode: savedMode, text: savedRaw)
             applyThemeAndRefresh()
         } else if wasComposingOnPress {
+            if activeDrawer == .candidates {
+                activeDrawer = nil
+                showSelectedContent()
+            }
             if let deletedComposing, !deletedComposing.text.isEmpty {
                 clearUndoSnapshot = .composing(mode: deletedComposing.mode, text: deletedComposing.text)
                 refreshTopBar()
@@ -2588,6 +2836,9 @@ extension ShuiShuiKeyboardRootView: KeyboardLayoutActionDelegate {
             recentInsertedTail.removeAll(keepingCapacity: true)
             let cleared = clearInputBeforeCursor(in: proxy)
             let fullCleared = cleared + deletedCommitted
+            if !fullCleared.isEmpty {
+                consumePendingCommitUndo(deletedChars: fullCleared.count)
+            }
             clearUndoSnapshot = fullCleared.isEmpty ? nil : .committedText(fullCleared)
             if clearUndoSnapshot != nil {
                 refreshTopBar()
@@ -2633,7 +2884,6 @@ extension ShuiShuiKeyboardRootView: KeyboardLayoutActionDelegate {
             let raw = isURLMode ? urlBuffer : composition.preedit.replacingOccurrences(of: " ", with: "")
             t9Session.reset()
             t9PartialPhraseBuffer = nil
-            t9RimePartialPrefix = nil
             engine.clearComposition()
             urlBuffer = ""
             urlContextPrefix = ""
@@ -2729,7 +2979,8 @@ extension ShuiShuiKeyboardRootView: KeyboardDrawerDelegate {
                 enableEmoji: preferences.enableEmojiCandidates,
                 traditionalChinese: preferences.traditionalChinese,
                 personalFrequency: t9PersonalFreq,
-                personalPredictions: personalPredictions
+                personalPredictions: personalPredictions,
+                decodingProfile: preferences.decodingProfile
             )
         }
         return engine.fetchCandidates(offset: currentCount, limit: 30)
@@ -2761,6 +3012,10 @@ extension ShuiShuiKeyboardRootView: KeyboardDrawerDelegate {
             englishTyping.reset()
             mode = targetMode
             activateEngineIfNeeded()
+        }
+        if !isStandaloneT9Active, engine.isReady {
+            engine.setOption("emoji", value: preferences.enableEmojiCandidates)
+            engine.setOption("traditionalization", value: preferences.traditionalChinese)
         }
         applyThemeAndRefresh()
         onPreferredHeightChanged?()

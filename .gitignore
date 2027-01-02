@@ -1,4 +1,5 @@
 .DS_Store
+._*
 .build/
 .swiftpm/
 DerivedData/
@@ -16,6 +17,9 @@ xcuserdata/
 
 # Large grammar model (>100MB GitHub limit); download from amzxyz/RIME-LMDG
 Resources/RimeData/wanxiang-lts-zh-hans.gram
+
+# Generated natural sentence benchmark pool (rebuild via Scripts/build_natural_pool.py)
+Scripts/T9Benchmark/natural_pool.tsv.gz
 
 # Python environments & caches
 .venv

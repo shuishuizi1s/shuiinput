@@ -955,8 +955,9 @@ final class KeyboardLayoutTests: XCTestCase {
             let buttons = settings.descendants.compactMap { $0 as? UIControl }.filter {
                 $0.gestureRecognizers?.contains { $0 is ImmediateControlTapRecognizer } == true
             }
-            // Mode tabs, style action pill and Done. Four capsule sliders own their own touch surfaces.
-            XCTAssertEqual(buttons.count, InputMode.allCases.count + 2)
+            // Mode tabs, 5 immediate-press quick action tiles (style/transition/traditional/emoji/mixedEnglish) and Done.
+            // appSettings uses standard touchUpInside, and four capsule sliders own their own touch surfaces.
+            XCTAssertEqual(buttons.count, InputMode.allCases.count + 6)
             for id in ["quickSettings.sound", "quickSettings.haptic", "quickSettings.fontSize", "quickSettings.height"] {
                 let slider = try XCTUnwrap(settings.descendants.first { $0.accessibilityIdentifier == id })
                 XCTAssertEqual(slider.backgroundColor, theme.controlUnderlay, id)
@@ -1133,8 +1134,13 @@ final class KeyboardLayoutTests: XCTestCase {
                 root.topBarDidSelectMode(mode)
                 try exercise("fn.delete", "fn.return")
             }
-            for (panel, prefix) in [(TopBarDrawerKind.numbers, "num"), (.symbols, "sym"), (.emoji, "sym"),
+            for (panel, prefix) in [(TopBarDrawerKind.numbers, "qsym"), (.symbols, "qsym"), (.emoji, "sym"),
                                     (.phrases, "list"), (.clipboard, "list")] {
+                root.layoutDidTapOpenDrawer(panel)
+                try exercise(prefix + ".del", prefix + ".ret")
+            }
+            root.topBarDidSelectMode(.t9)
+            for (panel, prefix) in [(TopBarDrawerKind.numbers, "num"), (.symbols, "sym")] {
                 root.layoutDidTapOpenDrawer(panel)
                 try exercise(prefix + ".del", prefix + ".ret")
             }
@@ -1814,7 +1820,7 @@ final class KeyboardLayoutTests: XCTestCase {
         XCTAssertFalse(bubble.descendants.compactMap { $0 as? GlassSurfaceView }.first?.isHidden ?? true)
 
         // Pure-flat themes drop shadow and hide GlassSurfaceView across normal, flick, and status pill modes
-        for flatTheme in [KeyboardThemeTokens.pureMonoLight, .pianoBWLight, .graphiteBraunDark, .titaniumMatteDark] {
+        for flatTheme in [KeyboardThemeTokens.nativeFlatLight, .graphiteBraunDark, .titaniumMatteDark] {
             bubble.show(text: "G", above: keyFrame, in: hostBounds, isAccent: false, theme: flatTheme)
             XCTAssertEqual(bubble.layer.shadowOpacity, 0, "Expected zero shadow for \(flatTheme.style)")
             XCTAssertTrue(bubble.descendants.compactMap { $0 as? GlassSurfaceView }.first?.isHidden ?? false)
@@ -1878,6 +1884,72 @@ final class KeyboardLayoutTests: XCTestCase {
         let actionName = try XCTUnwrap(buttons[3].actions(forTarget: sidebar, forControlEvent: .touchUpInside)?.first)
         sidebar.perform(Selector(actionName), with: buttons[3])
         XCTAssertEqual(selected?.pinyin, "hao")
+    }
+
+    @MainActor
+    func testT9CandidateDrawerSingleCharFilterButtonAndBackfill() throws {
+        final class MockDrawerDelegate: KeyboardDrawerDelegate {
+            var selectedIndex: Int?
+            var fetchedOffsets: [Int] = []
+            func drawerDidInsertText(_ text: String) {}
+            func drawerDidDeleteSingle() {}
+            func drawerDidTapSpace() {}
+            func drawerDidTapReturn() {}
+            func drawerDidSelectCandidate(at index: Int) { selectedIndex = index }
+            func drawerDidSelectT9Syllable(_ candidate: T9SyllableCandidate) {}
+            func drawerDidRequestMoreCandidates(currentCount: Int) -> [Candidate] {
+                fetchedOffsets.append(currentCount)
+                guard currentCount == 4 else { return [] }
+                return [
+                    Candidate(index: 4, text: "窝"),
+                    Candidate(index: 5, text: "我们一起"),
+                    Candidate(index: 6, text: "卧")
+                ]
+            }
+            func drawerDidClearClipboard() {}
+            func drawerDidClose() {}
+            func drawerDidUpdatePreferences() {}
+            func drawerDidRequestOpenAppSettings() {}
+        }
+
+        let delegate = MockDrawerDelegate()
+        let drawer = CandidateDrawerView(frame: CGRect(x: 0, y: 0, width: 375, height: 216))
+        drawer.delegate = delegate
+        let syllables = [T9SyllableCandidate(pinyin: "wo", digits: "96", isSelected: true)]
+        let initialCandidates = [
+            Candidate(index: 0, text: "我们"),
+            Candidate(index: 1, text: "我"),
+            Candidate(index: 2, text: "😊"),
+            Candidate(index: 3, text: "握")
+        ]
+        drawer.update(candidates: initialCandidates, pinyinCandidates: syllables, theme: .light)
+        drawer.layoutIfNeeded()
+
+        let sidebar = try XCTUnwrap(drawer.descendants.compactMap { $0 as? T9PinyinSidebarView }.first)
+        XCTAssertTrue(sidebar.showsSingleCharFilter)
+        XCTAssertFalse(sidebar.isSingleCharFilterActive)
+        XCTAssertEqual(drawer.displayedCandidates.map(\.text), ["我们", "我", "😊", "握"])
+
+        let filterButton = try XCTUnwrap(sidebar.descendants.compactMap { $0 as? UIButton }.first { $0.title(for: .normal) == "单字" })
+        XCTAssertFalse(filterButton.isHidden)
+        XCTAssertGreaterThan(filterButton.frame.height, 28)
+
+        let actionName = try XCTUnwrap(filterButton.actions(forTarget: sidebar, forControlEvent: .touchUpInside)?.first)
+        sidebar.perform(Selector(actionName))
+        XCTAssertTrue(drawer.singleCharFilterActive)
+        XCTAssertTrue(sidebar.isSingleCharFilterActive)
+        XCTAssertEqual(delegate.fetchedOffsets, [4, 7])
+        XCTAssertEqual(drawer.displayedCandidates.map(\.text), ["我", "握", "窝", "卧"])
+        XCTAssertEqual(drawer.displayedCandidates.map(\.index), [1, 3, 4, 6])
+
+        let grid = try XCTUnwrap(drawer.descendants.compactMap { $0 as? UICollectionView }.first)
+        drawer.collectionView(grid, didSelectItemAt: IndexPath(item: 2, section: 0))
+        XCTAssertEqual(delegate.selectedIndex, 4)
+
+        drawer.resetSingleCharFilter()
+        XCTAssertFalse(drawer.singleCharFilterActive)
+        XCTAssertFalse(sidebar.isSingleCharFilterActive)
+        XCTAssertEqual(drawer.displayedCandidates.map(\.text), ["我们", "我", "😊", "握", "窝", "我们一起", "卧"])
     }
 
     @MainActor
@@ -2113,8 +2185,19 @@ final class KeyboardLayoutTests: XCTestCase {
                 )
             }
 
-            // Every wrapped row (and full 4-column trailing row) must span the entire grid width.
-            if rowIndex < sortedRowKeys.count - 1 || rowFrames.count == 4 {
+            let backspaceCap = try XCTUnwrap(drawer.descendants.compactMap { $0 as? KeyCapView }.first { $0.keyID == "cand.del" })
+            let backspaceRectInGrid = grid.convert(backspaceCap.bounds, from: backspaceCap)
+
+            // Row 0 leaves KeyboardGrid.gap (7pt = 4pt layout inset + 3pt cell inset) before the floating backspace key;
+            // wrapped rows below span full grid width.
+            if rowIndex == 0 {
+                XCTAssertEqual(
+                    rowFrames[rowFrames.count - 1].maxX,
+                    backspaceRectInGrid.minX - (KeyboardGrid.gap - 3),
+                    accuracy: 0.5,
+                    "row 0 should align with the top-right backspace key gap"
+                )
+            } else if rowIndex < sortedRowKeys.count - 1 || rowFrames.count == 4 {
                 XCTAssertEqual(
                     rowFrames[rowFrames.count - 1].maxX,
                     grid.bounds.width,
@@ -2141,6 +2224,89 @@ final class KeyboardLayoutTests: XCTestCase {
         let second = try XCTUnwrap(grid.layoutAttributesForItem(at: IndexPath(item: 1, section: 0))).frame
         XCTAssertEqual(first.minX, 0, accuracy: 0.001)
         XCTAssertEqual(second.minX, first.maxX, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testCandidateDrawerTopRightBackspaceMatchesT9AndAvoidsRow0() throws {
+        let words = ["中国人", "中国", "中", "种", "重", "终", "钟", "忠", "众", "衷", "仲", "肿"]
+        let candidates = words.enumerated().map { Candidate(index: $0.offset, text: $0.element) }
+        let syllables = [T9SyllableCandidate(pinyin: "zhong", digits: "94664", isSelected: true)]
+
+        for theme in [KeyboardThemeTokens.light, .nativePrecisionDark] {
+            for size in [CGSize(width: 375, height: 216), CGSize(width: 393, height: 224)] {
+                let nine = T9KeyboardView(frame: CGRect(origin: .zero, size: size))
+                nine.updateState(activePunctuation: nil, isComposing: true, pinyinCandidates: syllables, theme: theme)
+                nine.layoutIfNeeded()
+                let t9Del = try XCTUnwrap(nine.subviews.compactMap { $0 as? KeyCapView }.first { $0.keyID == "t9.del" })
+                let t9DelFrame = nine.convert(t9Del.bounds, from: t9Del)
+
+                for withSidebar in [true, false] {
+                    let drawer = CandidateDrawerView(frame: CGRect(origin: .zero, size: size))
+                    drawer.update(
+                        candidates: candidates,
+                        pinyinCandidates: withSidebar ? syllables : [],
+                        theme: theme
+                    )
+                    drawer.layoutIfNeeded()
+                    let grid = try XCTUnwrap(drawer.descendants.compactMap { $0 as? UICollectionView }.first)
+                    grid.layoutIfNeeded()
+
+                    let candDel = try XCTUnwrap(drawer.descendants.compactMap { $0 as? KeyCapView }.first { $0.keyID == "cand.del" })
+                    let candDelFrame = drawer.convert(candDel.bounds, from: candDel)
+                    XCTAssertEqual(candDelFrame.minX, t9DelFrame.minX, accuracy: 0.01)
+                    XCTAssertEqual(candDelFrame.minY, t9DelFrame.minY, accuracy: 0.01)
+                    XCTAssertEqual(candDelFrame.width, t9DelFrame.width, accuracy: 0.01)
+                    XCTAssertEqual(candDelFrame.height, t9DelFrame.height, accuracy: 0.01)
+
+                    // No candidate cell may overlap the top-right backspace key.
+                    for i in 0..<candidates.count {
+                        let attrs = try XCTUnwrap(grid.layoutAttributesForItem(at: IndexPath(item: i, section: 0)))
+                        let cellInDrawer = drawer.convert(attrs.frame, from: grid)
+                        if cellInDrawer.minY < candDelFrame.maxY - 0.5 {
+                            XCTAssertLessThanOrEqual(cellInDrawer.maxX, candDelFrame.minX + 0.5)
+                        } else {
+                            XCTAssertGreaterThanOrEqual(cellInDrawer.minY, candDelFrame.maxY - 0.5)
+                        }
+                    }
+
+                    // Empty state keeps the backspace key aligned.
+                    drawer.update(candidates: [], pinyinCandidates: withSidebar ? syllables : [], theme: theme)
+                    drawer.layoutIfNeeded()
+                    let emptyDelFrame = drawer.convert(candDel.bounds, from: candDel)
+                    XCTAssertEqual(emptyDelFrame, t9DelFrame)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testSwipeClearAllFromCandidateDrawerClosesDrawerAndRestoresKeyboard() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = PreferencesStore(defaults: defaults)
+        prefs.enabledModes = InputMode.allCases
+        prefs.currentMode = .t9
+        let root = ShuiShuiKeyboardRootView(engine: TestEngine(), preferences: prefs)
+        root.frame = CGRect(x: 0, y: 0, width: 393, height: 268)
+        root.layoutIfNeeded()
+
+        root.layoutDidTapCharacter("4", isFlick: false)
+        root.layoutDidTapCharacter("2", isFlick: false)
+        root.layoutDidTapCharacter("6", isFlick: false)
+        root.topBarDidToggleDrawer(.candidates)
+        root.layoutIfNeeded()
+
+        let candidateDrawer = try XCTUnwrap(root.descendants.compactMap { $0 as? CandidateDrawerView }.first)
+        let t9View = try XCTUnwrap(root.descendants.compactMap { $0 as? T9KeyboardView }.first)
+        XCTAssertFalse(candidateDrawer.isHidden)
+        XCTAssertTrue(t9View.isHidden)
+
+        root.layoutDidDeleteClearAll()
+        root.layoutIfNeeded()
+
+        XCTAssertTrue(candidateDrawer.isHidden, "swipe-left clear all must close the candidate drawer")
+        XCTAssertFalse(t9View.isHidden, "main T9 keyboard must be restored after clearing composition")
     }
 
     @MainActor
@@ -2535,6 +2701,95 @@ final class KeyboardLayoutTests: XCTestCase {
         let enRet = try XCTUnwrap(qwerty.keyViews["fn.return"])
         XCTAssertEqual(enRet.accessibilityLabel, "go")
         XCTAssertTrue(enRet.isAccentStyle)
+    }
+
+    @MainActor
+    func testQwertySymbolDrawerDualPagesAndAutoReturnOnSentenceBreak() throws {
+        final class SymbolMockProxy: NSObject, UITextDocumentProxy {
+            var documentContextBeforeInput: String?
+            var documentContextAfterInput: String?
+            var selectedText: String?
+            var documentInputMode: UITextInputMode?
+            var documentIdentifier = UUID()
+            var hasText: Bool { !text.isEmpty }
+            var text = ""
+            func adjustTextPosition(byCharacterOffset offset: Int) {}
+            func setMarkedText(_ markedText: String, selectedRange: NSRange) {}
+            func unmarkText() {}
+            func insertText(_ text: String) { self.text += text }
+            func deleteBackward() { if !text.isEmpty { text.removeLast() } }
+        }
+
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = PreferencesStore(defaults: defaults)
+        prefs.currentMode = .pinyin26
+        prefs.enableHaptics = false
+        let proxy = SymbolMockProxy()
+        let root = ShuiShuiKeyboardRootView(engine: TestEngine(), preferences: prefs)
+        root.textProxyProvider = { proxy }
+        root.frame = CGRect(x: 0, y: 0, width: 393, height: 264)
+        root.layoutIfNeeded()
+
+        let qwerty = try XCTUnwrap(root.descendants.compactMap { $0 as? QwertyKeyboardView }.first)
+        XCTAssertFalse(qwerty.isHidden)
+
+        // Open 123 panel from QWERTY -> QwertySymbolDrawerView on .numbers page
+        qwerty.executePrimaryAction(for: "fn.sym")
+        let symDrawer = try XCTUnwrap(root.descendants.compactMap { $0 as? QwertySymbolDrawerView }.first)
+        XCTAssertFalse(symDrawer.isHidden)
+        XCTAssertTrue(qwerty.isHidden)
+        XCTAssertEqual(symDrawer.page, .numbers)
+
+        // Typing non-sentence-break digits/symbols stays on the symbol panel
+        symDrawer.executePrimaryAction(for: "qsym.r0.0") // "1"
+        symDrawer.executePrimaryAction(for: "qsym.r1.0") // "-"
+        symDrawer.executePrimaryAction(for: "qsym.r2.2") // "、"
+        XCTAssertEqual(proxy.text, "1-、")
+        XCTAssertFalse(symDrawer.isHidden)
+        XCTAssertTrue(qwerty.isHidden)
+
+        // Toggle to #+= page and type non-sentence-break symbols -> stays on panel
+        symDrawer.executePrimaryAction(for: "qsym.toggle")
+        XCTAssertEqual(symDrawer.page, .more)
+        symDrawer.executePrimaryAction(for: "qsym.r0.0") // "【"
+        symDrawer.executePrimaryAction(for: "qsym.r2.2") // "^_^"
+        XCTAssertEqual(proxy.text, "1-、【^_^")
+        XCTAssertFalse(symDrawer.isHidden)
+        XCTAssertTrue(qwerty.isHidden)
+
+        // Typing sentence-breaking punctuation ("，") inserts and automatically returns to QWERTY
+        symDrawer.executePrimaryAction(for: "qsym.r2.1") // "，"
+        XCTAssertEqual(proxy.text, "1-、【^_^，")
+        XCTAssertTrue(symDrawer.isHidden)
+        XCTAssertFalse(qwerty.isHidden)
+
+        // Opening .symbols in QWERTY opens #+= page directly; back button returns to QWERTY
+        root.layoutDidTapOpenDrawer(.symbols)
+        XCTAssertFalse(symDrawer.isHidden)
+        XCTAssertEqual(symDrawer.page, .more)
+        symDrawer.executePrimaryAction(for: "qsym.back")
+        XCTAssertTrue(symDrawer.isHidden)
+        XCTAssertFalse(qwerty.isHidden)
+
+        // English mode uses ASCII punctuation and auto-returns on "."
+        root.topBarDidSelectMode(.english)
+        root.layoutDidTapOpenDrawer(.numbers)
+        XCTAssertFalse(symDrawer.isHidden)
+        symDrawer.executePrimaryAction(for: "qsym.r0.1") // "2"
+        XCTAssertFalse(symDrawer.isHidden)
+        symDrawer.executePrimaryAction(for: "qsym.r2.0") // "."
+        XCTAssertEqual(proxy.text, "1-、【^_^，2.")
+        XCTAssertTrue(symDrawer.isHidden)
+        XCTAssertFalse(qwerty.isHidden)
+
+        // T9 mode still uses 9-key NumberPadDrawerView
+        root.topBarDidSelectMode(.t9)
+        root.layoutDidTapOpenDrawer(.numbers)
+        let numPad = try XCTUnwrap(root.descendants.compactMap { $0 as? NumberPadDrawerView }.first)
+        XCTAssertFalse(numPad.isHidden)
+        XCTAssertTrue(symDrawer.isHidden)
     }
 }
 

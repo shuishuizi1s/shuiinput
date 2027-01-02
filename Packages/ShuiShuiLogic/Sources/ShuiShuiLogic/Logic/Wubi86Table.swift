@@ -6,7 +6,9 @@ internal final class Wubi86Table: @unchecked Sendable {
     private static let box = Wubi86Table()
     private let lock = NSLock()
     private var cachedData: Data?
+    private let reverseIndexCondition = NSCondition()
     private var cachedReverseIndex: [String: String]?
+    private var reverseIndexBuilding = false
 
     static var shared: Wubi86Table { box }
 
@@ -17,8 +19,10 @@ internal final class Wubi86Table: @unchecked Sendable {
     static func releaseMemory() {
         box.lock.lock()
         box.cachedData = nil
-        box.cachedReverseIndex = nil
         box.lock.unlock()
+        box.reverseIndexCondition.lock()
+        box.cachedReverseIndex = nil
+        box.reverseIndexCondition.unlock()
     }
 
     private func loadData() -> Data? {
@@ -29,7 +33,7 @@ internal final class Wubi86Table: @unchecked Sendable {
         }
         lock.unlock()
 
-        guard let url = Bundle.module.url(forResource: "Wubi86", withExtension: "txt"),
+        guard let url = Bundle.logicResources.url(forResource: "Wubi86", withExtension: "txt"),
               let d = try? Data(contentsOf: url, options: .alwaysMapped) else {
             return nil
         }
@@ -154,22 +158,69 @@ internal final class Wubi86Table: @unchecked Sendable {
         }
     }
 
+    /// Asynchronously pre-warms the reverse `word -> wubi86 code` index off the main thread.
+    func prepareReverseIndexAsync(qos: DispatchQoS.QoSClass = .utility) {
+        #if os(macOS)
+        reverseIndexCondition.lock()
+        if cachedReverseIndex != nil || reverseIndexBuilding {
+            reverseIndexCondition.unlock()
+            return
+        }
+        reverseIndexBuilding = true
+        reverseIndexCondition.unlock()
+
+        DispatchQueue.global(qos: qos).async { [self] in
+            let built = self.buildReverseIndex()
+            self.reverseIndexCondition.lock()
+            if self.cachedReverseIndex == nil {
+                self.cachedReverseIndex = built
+            }
+            self.reverseIndexBuilding = false
+            self.reverseIndexCondition.broadcast()
+            self.reverseIndexCondition.unlock()
+        }
+        #endif
+    }
+
     /// Lazily builds and queries the reverse `word -> wubi86 code` index (for `z`-key pinyin lookup).
     /// Prefers the full 4-letter code for multi-character words (e.g. `你好` -> `wqvb`) and the
     /// longest canonical code for single characters if multiple codes exist, matching Rime reverse lookup.
     func reverseCode(for word: String) -> String? {
+        #if os(macOS)
         guard !word.isEmpty else { return nil }
-        lock.lock()
+        reverseIndexCondition.lock()
+        while cachedReverseIndex == nil && reverseIndexBuilding {
+            reverseIndexCondition.wait()
+        }
         if let index = cachedReverseIndex {
             let result = index[word]
-            lock.unlock()
+            reverseIndexCondition.unlock()
             return result
         }
-        lock.unlock()
+        reverseIndexBuilding = true
+        reverseIndexCondition.unlock()
 
-        guard let data = loadData(), !data.isEmpty else { return nil }
-        var listsByWord: [String: [String]] = [:]
-        listsByWord.reserveCapacity(140_000)
+        let built = buildReverseIndex()
+
+        reverseIndexCondition.lock()
+        if cachedReverseIndex == nil {
+            cachedReverseIndex = built
+        }
+        reverseIndexBuilding = false
+        reverseIndexCondition.broadcast()
+        let result = cachedReverseIndex?[word]
+        reverseIndexCondition.unlock()
+        return result
+        #else
+        return nil
+        #endif
+    }
+
+    #if os(macOS)
+    private func buildReverseIndex() -> [String: String] {
+        guard let data = loadData(), !data.isEmpty else { return [:] }
+        var built: [String: String] = [:]
+        built.reserveCapacity(140_000)
 
         data.withUnsafeBytes { raw in
             guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
@@ -180,39 +231,52 @@ internal final class Wubi86Table: @unchecked Sendable {
                 while end < total && base[end] != 0x0A { end += 1 }
                 var tab = pos
                 while tab < end && base[tab] != 0x09 { tab += 1 }
-                if tab < end,
-                   let lineCode = String(bytes: UnsafeBufferPointer(start: base + pos, count: tab - pos), encoding: .utf8),
-                   let wordsStr = String(bytes: UnsafeBufferPointer(start: base + tab + 1, count: end - (tab + 1)), encoding: .utf8)
-                {
-                    for wordSub in wordsStr.split(separator: " ") {
-                        let w = String(wordSub)
-                        listsByWord[w, default: []].append(lineCode)
+                if tab < end, tab > pos {
+                    let lineCode = String(
+                        decoding: UnsafeBufferPointer(start: base + pos, count: tab - pos),
+                        as: UTF8.self
+                    )
+                    var wStart = tab + 1
+                    while wStart < end {
+                        while wStart < end && base[wStart] == 0x20 { wStart += 1 }
+                        if wStart >= end { break }
+                        var wEnd = wStart
+                        while wEnd < end && base[wEnd] != 0x20 { wEnd += 1 }
+                        let word = String(
+                            decoding: UnsafeBufferPointer(start: base + wStart, count: wEnd - wStart),
+                            as: UTF8.self
+                        )
+                        if let existing = built[word] {
+                            built[word] = Self.insertCodeSorted(lineCode, into: existing)
+                        } else {
+                            built[word] = lineCode
+                        }
+                        wStart = wEnd + 1
                     }
                 }
                 pos = end + 1
             }
         }
+        return built
+    }
 
-        var built: [String: String] = [:]
-        built.reserveCapacity(listsByWord.count)
-        for (word, codes) in listsByWord {
-            if codes.count == 1 {
-                built[word] = codes[0]
-            } else {
-                let sorted = codes.sorted { a, b in
-                    if a.count != b.count { return a.count < b.count }
-                    return a < b
-                }
-                built[word] = sorted.joined(separator: " ")
+    private static func insertCodeSorted(_ code: String, into existing: String) -> String {
+        var parts = existing.split(separator: " ")
+        if parts.contains(where: { $0 == code }) {
+            return existing
+        }
+        let newLen = code.utf8.count
+        var insertAt = parts.count
+        for i in parts.indices {
+            let p = parts[i]
+            let pLen = p.utf8.count
+            if newLen < pLen || (newLen == pLen && code < p) {
+                insertAt = i
+                break
             }
         }
-
-        lock.lock()
-        if cachedReverseIndex == nil {
-            cachedReverseIndex = built
-        }
-        let result = cachedReverseIndex?[word]
-        lock.unlock()
-        return result
+        parts.insert(Substring(code), at: insertAt)
+        return parts.joined(separator: " ")
     }
+    #endif
 }

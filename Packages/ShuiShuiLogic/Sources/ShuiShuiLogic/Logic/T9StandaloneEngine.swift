@@ -57,7 +57,7 @@ internal final class T9StandaloneResources: @unchecked Sendable {
         var extraByPinyin: [String: [Character]] = [:]
         var extraByDigits: [String: [(char: Character, pinyin: String)]] = [:]
 
-        if let url = Bundle.module.url(forResource: "MandarinExtraChars", withExtension: "txt"),
+        if let url = Bundle.logicResources.url(forResource: "MandarinExtraChars", withExtension: "txt"),
            let text = try? String(contentsOf: url, encoding: .utf8) {
             extraByPinyin.reserveCapacity(400)
             extraByDigits.reserveCapacity(260)
@@ -79,7 +79,7 @@ internal final class T9StandaloneResources: @unchecked Sendable {
 
         var emojiMap: [String: [String]] = [:]
         var symbolMap: [String: [String]] = [:]
-        if let url = Bundle.module.url(forResource: "EmojiSymbolMap", withExtension: "txt"),
+        if let url = Bundle.logicResources.url(forResource: "EmojiSymbolMap", withExtension: "txt"),
            let text = try? String(contentsOf: url, encoding: .utf8) {
             emojiMap.reserveCapacity(400)
             symbolMap.reserveCapacity(120)
@@ -108,10 +108,10 @@ internal final class T9StandaloneResources: @unchecked Sendable {
 }
 
 public extension T9PinyinSession {
-    /// Preloads supplemental standalone T9 tables (8105 rare chars + emoji/symbol map) alongside `Mandarin.t9`.
+    /// Preloads `Mandarin.t9` for instant first-keystroke decoding while keeping secondary
+    /// tables (26-key fuzzy typo maps, 8105 rare chars, emoji map) lazily loaded on demand.
     static func prepareStandaloneResources() {
         prepareSentenceDecoder()
-        T9StandaloneResources.prepare()
     }
 
     /// Standalone primary-engine T9 decoding directly against `Mandarin.t9` + `MandarinExtraChars.txt`
@@ -127,6 +127,7 @@ public extension T9PinyinSession {
         personalPredictions: PersonalPredictionStore? = nil,
         personalFreqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
         personalPredSnapshot: PersonalPredictionStore.DecodeSnapshot? = nil,
+        decodingProfile: DecodingProfile = .daily,
         limit: Int = 24,
         isCancelled: () -> Bool = { false }
     ) -> (candidates: [Candidate], hasMore: Bool) {
@@ -136,7 +137,7 @@ public extension T9PinyinSession {
         }
         let freqSnap = personalFreqSnapshot ?? personalFrequency?.makeDecodeSnapshot()
         let predSnap = personalPredSnapshot ?? personalPredictions?.makeDecodeSnapshot()
-        let all = model.standaloneCandidatePool(
+        let all = applyingUnpinnedPreference(to: model.standaloneCandidatePool(
             locks: lockedSegments,
             rawUnlocked: unlockedInput,
             precedingContext: precedingContext,
@@ -144,9 +145,10 @@ public extension T9PinyinSession {
             traditionalChinese: traditionalChinese,
             freqSnapshot: freqSnap,
             predSnapshot: predSnap,
+            decodingProfile: decodingProfile,
             maxCount: limit + 1,
             isCancelled: isCancelled
-        )
+        ))
         if all.count > limit {
             return (Array(all.prefix(limit)), true)
         }
@@ -163,7 +165,8 @@ public extension T9PinyinSession {
         personalFrequency: T9PersonalFrequencyStore? = nil,
         personalPredictions: PersonalPredictionStore? = nil,
         personalFreqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
-        personalPredSnapshot: PersonalPredictionStore.DecodeSnapshot? = nil
+        personalPredSnapshot: PersonalPredictionStore.DecodeSnapshot? = nil,
+        decodingProfile: DecodingProfile = .daily
     ) -> [Candidate] {
         guard !isEmpty, limit > 0, offset >= 0,
               let model = T9SentenceDecoder.shared else {
@@ -171,7 +174,7 @@ public extension T9PinyinSession {
         }
         let freqSnap = personalFreqSnapshot ?? personalFrequency?.makeDecodeSnapshot()
         let predSnap = personalPredSnapshot ?? personalPredictions?.makeDecodeSnapshot()
-        let all = model.standaloneCandidatePool(
+        let all = applyingUnpinnedPreference(to: model.standaloneCandidatePool(
             locks: lockedSegments,
             rawUnlocked: unlockedInput,
             precedingContext: precedingContext,
@@ -179,9 +182,10 @@ public extension T9PinyinSession {
             traditionalChinese: traditionalChinese,
             freqSnapshot: freqSnap,
             predSnapshot: predSnap,
+            decodingProfile: decodingProfile,
             maxCount: offset + limit,
             isCancelled: { false }
-        )
+        ))
         guard offset < all.count else { return [] }
         return Array(all[offset..<min(offset + limit, all.count)])
     }
@@ -202,6 +206,7 @@ internal extension T9SentenceDecoder {
         traditionalChinese: Bool,
         freqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot?,
         predSnapshot: PersonalPredictionStore.DecodeSnapshot?,
+        decodingProfile: DecodingProfile = .daily,
         maxCount: Int,
         isCancelled: () -> Bool
     ) -> [Candidate] {
@@ -214,7 +219,13 @@ internal extension T9SentenceDecoder {
         guard totalDigits > 0 else { return [] }
 
         let context = context(from: precedingContext)
-        let resources = T9StandaloneResources.shared
+        var cachedResources: T9StandaloneResources.Loaded?
+        func getResources() -> T9StandaloneResources.Loaded {
+            if let existing = cachedResources { return existing }
+            let loaded = T9StandaloneResources.shared
+            cachedResources = loaded
+            return loaded
+        }
 
         var results: [Candidate] = []
         results.reserveCapacity(min(maxCount, 64))
@@ -225,13 +236,13 @@ internal extension T9SentenceDecoder {
 
         func appendFull(_ text: String, reading: String) {
             guard results.count < maxCount, !text.isEmpty, seenTexts.insert(text).inserted else { return }
-            results.append(Candidate(index: nextFullIndex, text: text, comment: reading))
+            results.append(Candidate(index: nextFullIndex, text: text, comment: reading, source: .t9StandaloneFull))
             nextFullIndex -= 1
         }
 
         func appendPrefix(_ text: String, reading: String) {
             guard results.count < maxCount, !text.isEmpty, seenTexts.insert(text).inserted else { return }
-            results.append(Candidate(index: nextPrefixIndex, text: text, comment: reading))
+            results.append(Candidate(index: nextPrefixIndex, text: text, comment: reading, source: .t9SentencePrefix))
             nextPrefixIndex -= 1
         }
 
@@ -251,6 +262,8 @@ internal extension T9SentenceDecoder {
                     words: words,
                     freqSnapshot: freqSnapshot
                 )
+                let locksKey = locks.map { "\($0.digits):\($0.pinyin)" }.joined(separator: "|")
+                let personalVersion = (freqSnapshot?.version ?? 0) ^ ((predSnapshot?.version ?? 0) << 1)
                 let (paths, _) = decode(
                     graph,
                     wordGraph: wg,
@@ -258,6 +271,9 @@ internal extension T9SentenceDecoder {
                     context: context,
                     freqSnapshot: freqSnapshot,
                     predSnapshot: predSnapshot,
+                    grammar: Self.wanxiangGrammar,
+                    decodingProfile: decodingProfile,
+                    incrementalBeamInfo: (locksKey: locksKey, digits: cleanUnlocked, personalVersion: personalVersion),
                     isCancelled: isCancelled,
                     table: table,
                     words: words
@@ -266,16 +282,47 @@ internal extension T9SentenceDecoder {
             }
             if isCancelled() { return [] }
 
+            var overflowFullPaths: [Path] = []
             if let best = finalPaths.first {
                 bestFullLetters = best.letters
-                let scoreFloor = best.score - (best.letters.count <= 2 ? 36 : 48)
-                var fullAdded = 0
-                for path in finalPaths {
-                    guard fullAdded < 5, path.score >= scoreFloor else { break }
+                let charCount = best.letters.count
+                let isSentenceProfile = decodingProfile == .sentence
+                let scoreFloor = isSentenceProfile
+                    ? best.score - max(charCount <= 2 ? 64 : 130, charCount * 28)
+                    : best.score - max(charCount <= 2 ? 56 : 110, charCount * 24)
+                let relaxedFloor = isSentenceProfile
+                    ? best.score - max(220, charCount * 48)
+                    : best.score - max(180, charCount * 38)
+                let diversePaths = Self.selectDiverseTopSentences(
+                    finalPaths,
+                    maxCount: 10,
+                    scoreFloor: scoreFloor,
+                    minGuaranteedFull: charCount >= 3 ? (isSentenceProfile ? 8 : 4) : 0,
+                    relaxedFloor: relaxedFloor,
+                    relaxDiversity: isSentenceProfile
+                )
+                // In daily mode, for long sentences (>= 5 chars) keep up to 4 full-span sentences
+                // ahead of featured prefix words so Top-5 sentence recall stays high while keeping
+                // the primary 2..4 char partial-commit word directly reachable in Top-5.
+                // Also, for short 2-char inputs whose best full-pinyin parse is not a real word
+                // (e.g. `6442` = `你尬`), cap front slots to 2 so word-level prefix completions
+                // (e.g. `你好`) stay reachable on the first candidate bar without displacing slot 0.
+                let bestText = String(best.letters.map(\.char))
+                let frontLimit: Int
+                if !isSentenceProfile && charCount >= 5 {
+                    frontLimit = 4
+                } else if charCount == 2 && locks.isEmpty && !cleanUnlocked.contains("'") && phraseTier(bestText) == 0 {
+                    frontLimit = min(2, diversePaths.count)
+                } else {
+                    frontLimit = diversePaths.count
+                }
+                for path in diversePaths.prefix(frontLimit) {
                     let text = String(path.letters.map(\.char))
                     let reading = path.letters.map(\.pinyin).joined(separator: " ")
                     appendFull(text, reading: reading)
-                    fullAdded += 1
+                }
+                if diversePaths.count > frontLimit {
+                    overflowFullPaths = Array(diversePaths.dropFirst(frontLimit))
                 }
             } else if totalDigits >= 12 {
                 // Beam budget exhausted on a very long input (e.g. 40+ digit rapid mash):
@@ -289,7 +336,7 @@ internal extension T9SentenceDecoder {
             if locks.isEmpty, !cleanUnlocked.contains("'"), (3...19).contains(cleanUnlocked.count),
                let fullKey = Self.encodeDigitKey(cleanUnlocked[...]) {
                 let exactWords = data.withUnsafeBytes { bytes in
-                    lookupWordLattice(fullKey, digitsSlice: cleanUnlocked[...], in: bytes.bindMemory(to: UInt64.self), limit: 12)
+                    lookupWordLattice(fullKey, digitsSlice: cleanUnlocked[...], in: bytes.bindMemory(to: UInt64.self), limit: 16)
                 }
                 let scoredExact: [(text: String, reading: String, score: Int)] = exactWords.compactMap { match in
                     let text = String(match.letters.map(\.char))
@@ -311,15 +358,56 @@ internal extension T9SentenceDecoder {
 
             // 2. Prefix multi-char words from top decoded sentence & wordGraph[0] (for partial commit).
             if bestFullLetters.count >= 3 {
-                // Natural 2..4 char prefixes of the best decoded sentence.
-                for prefixLen in stride(from: min(4, bestFullLetters.count - 1), through: 2, by: -1) {
-                    let slice = bestFullLetters.prefix(prefixLen)
-                    let text = String(slice.map(\.char))
-                    if phraseTier(text) >= 4 || prefixLen == 2 {
-                        let reading = slice.map(\.pinyin).joined(separator: " ")
-                        appendPrefix(text, reading: reading)
+                if bestFullLetters.count >= 5 {
+                    for prefixLen in stride(from: min(4, bestFullLetters.count - 1), through: 3, by: -1) {
+                        let slice = bestFullLetters.prefix(prefixLen)
+                        let text = String(slice.map(\.char))
+                        if phraseTier(text) >= 4 {
+                            let reading = slice.map(\.pinyin).joined(separator: " ")
+                            appendPrefix(text, reading: reading)
+                            break
+                        }
+                    }
+                    let twoSlice = bestFullLetters.prefix(2)
+                    let twoText = String(twoSlice.map(\.char))
+                    let twoReading = twoSlice.map(\.pinyin).joined(separator: " ")
+                    appendPrefix(twoText, reading: twoReading)
+                } else {
+                    for prefixLen in stride(from: min(4, bestFullLetters.count - 1), through: 2, by: -1) {
+                        let slice = bestFullLetters.prefix(prefixLen)
+                        let text = String(slice.map(\.char))
+                        if phraseTier(text) >= 4 || prefixLen == 2 {
+                            let reading = slice.map(\.pinyin).joined(separator: " ")
+                            appendPrefix(text, reading: reading)
+                        }
                     }
                 }
+            }
+
+            // 2b. Word-level trailing-prefix completion (never fed into full-span sentence Viterbi,
+            // so exact trailing full syllables like `tui piao` / `shou cang li` are never hijacked
+            // into longer syllables, while partial word lookup still surfaces completions below).
+            if locks.isEmpty, !cleanUnlocked.contains("'"), (3...7).contains(cleanUnlocked.count),
+               results.count < maxCount {
+                let completions = data.withUnsafeBytes { bytes in
+                    lookupWordLatticePrefix(
+                        prefixDigits: cleanUnlocked[...],
+                        in: bytes.bindMemory(to: UInt64.self),
+                        minTier: 7,
+                        limit: 3
+                    )
+                }
+                for match in completions {
+                    let text = String(match.letters.map(\.char))
+                    let reading = match.letters.map(\.pinyin).joined(separator: " ")
+                    appendFull(text, reading: reading)
+                }
+            }
+
+            for path in overflowFullPaths {
+                let text = String(path.letters.map(\.char))
+                let reading = path.letters.map(\.pinyin).joined(separator: " ")
+                appendFull(text, reading: reading)
             }
 
             if !wordGraph.isEmpty, !wordGraph[0].isEmpty {
@@ -336,8 +424,10 @@ internal extension T9SentenceDecoder {
                 }
             }
         } else if !isCancelled() {
-            // Incomplete / mid-syllable input (e.g. `644265` = `ni hao j`):
-            // Surface longest valid prefix words from word-lattice directly so user can partial-commit.
+            // Incomplete / mid-syllable input (e.g. `644265` = `ni hao j`, `88474` = `tui p`):
+            // Surface longest valid prefix words first (so trailing-initial abbreviation promotion
+            // in `mergingLocalAbbreviationCandidates` stays intact), then append word-level
+            // trailing-prefix completions (e.g. `88474` -> `退票`).
             if locks.isEmpty, let firstChunk = cleanUnlocked.split(separator: "'").first, firstChunk.count >= 3 {
                 let maxSpan = min(19, firstChunk.count)
                 var prefixHits: [(span: Int, tier: Int, text: String, reading: String)] = []
@@ -365,6 +455,22 @@ internal extension T9SentenceDecoder {
                     } else {
                         appendPrefix(hit.text, reading: hit.reading)
                     }
+                }
+            }
+            if locks.isEmpty, !cleanUnlocked.contains("'"), (3...10).contains(cleanUnlocked.count),
+               results.count < maxCount {
+                let completions = data.withUnsafeBytes { bytes in
+                    lookupWordLatticePrefix(
+                        prefixDigits: cleanUnlocked[...],
+                        in: bytes.bindMemory(to: UInt64.self),
+                        minTier: 5,
+                        limit: 4
+                    )
+                }
+                for match in completions {
+                    let text = String(match.letters.map(\.char))
+                    let reading = match.letters.map(\.pinyin).joined(separator: " ")
+                    appendFull(text, reading: reading)
                 }
             }
         }
@@ -395,7 +501,7 @@ internal extension T9SentenceDecoder {
                 precedingContext: precedingContext,
                 freqSnapshot: freqSnapshot,
                 predSnapshot: predSnapshot,
-                resources: resources,
+                resources: getResources(),
                 maxCount: maxCount,
                 appendFull: appendFull,
                 appendPrefix: appendPrefix
@@ -410,7 +516,7 @@ internal extension T9SentenceDecoder {
             for (idx, item) in results.enumerated() {
                 withExtras.append(item)
                 if idx < 4, injectedEmojiCount < 4, item.isT9StandaloneFull {
-                    let extras = (resources.emojiMap[item.text] ?? []) + (resources.symbolMap[item.text] ?? [])
+                    let extras = (getResources().emojiMap[item.text] ?? []) + (getResources().symbolMap[item.text] ?? [])
                     for sym in extras.prefix(2) {
                         guard withExtras.count < maxCount, seenTexts.insert(sym).inserted else { continue }
                         withExtras.append(Candidate(index: nextEmojiIndex, text: sym, comment: item.comment))
@@ -510,7 +616,10 @@ internal extension T9SentenceDecoder {
                     predSnapshot: predSnapshot
                 ) ?? letter.prior
                 let rarePenalty = letter.isRareReading ? -16 : 0
-                return (letter, s + rarePenalty)
+                let measureBonus = context.afterNumericPrefix
+                    ? Self.numericMeasureBonus(forLeadingChar: letter.char)
+                    : 0
+                return (letter, s + rarePenalty + measureBonus)
             }.sorted { $0.score > $1.score }
 
             for entry in scoredPrimary {

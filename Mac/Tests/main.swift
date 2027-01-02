@@ -385,7 +385,7 @@ MainActor.assumeIsolated {
   precondition(settingsStore.wubiAutoCommit)
   client.text = ""
   typeCode("z")
-  precondition(client.marked.contains("输入拼音查五笔") && client.text.isEmpty)
+  precondition(client.marked == "z" && client.text.isEmpty)
   typeCode("ni")
   checkPanel("你  wq wqi wqiy", count: 5)
   settingsStore.candidateStyle = .frostedSeamless
@@ -419,7 +419,7 @@ MainActor.assumeIsolated {
   precondition(press("1") && client.text.count == beforePagedPick.count + 1)
   let afterPagedPick = client.text
   typeCode("zn")
-  precondition(press("\u{7F}", keyCode: 51) && client.marked.contains("输入拼音查五笔"))
+  precondition(press("\u{7F}", keyCode: 51) && client.marked == "z")
   precondition(press("\u{7F}", keyCode: 51) && client.marked.isEmpty)
   precondition(client.text == afterPagedPick)
   print("PASS Wubi pinyin lookup, code display, paging, selection and backspace")

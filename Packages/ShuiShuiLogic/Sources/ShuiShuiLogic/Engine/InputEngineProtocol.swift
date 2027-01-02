@@ -11,6 +11,7 @@ public protocol InputEngineProtocol: AnyObject {
     @discardableResult
     func warmUpSchema(_ schemaID: String) -> Bool
     func setOption(_ option: String, value: Bool)
+    func setPrecedingContext(_ text: String)
     func processASCII(_ scalar: UInt32) -> CompositionState
     func replaceComposition(with asciiString: String) -> CompositionState
     func processBackspace() -> CompositionState
@@ -26,6 +27,7 @@ public protocol InputEngineProtocol: AnyObject {
 public extension InputEngineProtocol {
     var prefersStandaloneT9: Bool { false }
     func setOption(_ option: String, value: Bool) {}
+    func setPrecedingContext(_ text: String) {}
     func flushUserDictionaryIfNeeded() {}
 
     @discardableResult

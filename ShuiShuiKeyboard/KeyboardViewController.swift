@@ -2,10 +2,6 @@ import UIKit
 import ShuiShuiLogic
 import ShuiShuiKeyboardUI
 
-private final class AudioFeedbackInputView: UIInputView, UIInputViewAudioFeedback {
-    var enableInputClicksWhenVisible: Bool { true }
-}
-
 final class KeyboardViewController: UIInputViewController {
     private let preferences = PreferencesStore()
     private let phraseStore = PhraseClipboardStore()
@@ -19,12 +15,8 @@ final class KeyboardViewController: UIInputViewController {
     )
 
     private var heightConstraint: NSLayoutConstraint?
-
-    override func loadView() {
-        let keyboardInputView = AudioFeedbackInputView(frame: .zero, inputViewStyle: .keyboard)
-        keyboardInputView.allowsSelfSizing = true
-        self.inputView = keyboardInputView
-    }
+    private var needsRecoveryAfterDisappear = false
+    private var lastHostedWindowID: ObjectIdentifier?
 
     override func viewDidLoad() {
         let signpost = KeyboardPerfSignpost.begin("KeyboardViewDidLoad")
@@ -64,31 +56,31 @@ final class KeyboardViewController: UIInputViewController {
         hc.isActive = true
         self.heightConstraint = hc
 
-        // Start warming up librime & offline dictionaries off the main thread immediately
+        // Start warming up standalone engine & offline dictionaries off the main thread immediately
         // during viewDidLoad so the engine is ready before the keyboard slide-in finishes.
         rootKeyboardView.activateEngineIfNeeded()
 
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(handleExtensionWillSuspend),
+            selector: #selector(handleExtensionWillSuspend(_:)),
             name: .NSExtensionHostWillResignActive,
             object: nil
         )
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(handleExtensionWillSuspend),
+            selector: #selector(handleExtensionWillSuspend(_:)),
             name: .NSExtensionHostDidEnterBackground,
             object: nil
         )
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(handleExtensionDidResume),
+            selector: #selector(handleExtensionDidResume(_:)),
             name: .NSExtensionHostDidBecomeActive,
             object: nil
         )
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(handleExtensionDidResume),
+            selector: #selector(handleExtensionDidResume(_:)),
             name: .NSExtensionHostWillEnterForeground,
             object: nil
         )
@@ -98,19 +90,24 @@ final class KeyboardViewController: UIInputViewController {
         NotificationCenter.default.removeObserver(self)
     }
 
-    @objc private func handleExtensionWillSuspend() {
+    @objc private func handleExtensionWillSuspend(_ note: Notification) {
+        _ = note
         HapticController.shared.keyboardWillDisappear()
         ClipboardHub.stopIfInitialized()
         rootKeyboardView.flushUserDictionaryNow()
     }
 
-    @objc private func handleExtensionDidResume() {
+    @objc private func handleExtensionDidResume(_ note: Notification) {
+        _ = note
         guard isViewLoaded, view.window != nil else { return }
         HapticController.shared.keyboardWillAppear(
             hapticsEnabled: preferences.enableHaptics,
             soundEnabled: preferences.enableKeySound,
+            soundStyle: preferences.keySoundStyle,
+            soundEQ: preferences.keySoundEQ,
             hasFullAccess: hasFullAccess
         )
+        recoverRemoteHostingIfNeeded(force: true)
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -122,6 +119,8 @@ final class KeyboardViewController: UIInputViewController {
         HapticController.shared.keyboardWillAppear(
             hapticsEnabled: preferences.enableHaptics,
             soundEnabled: preferences.enableKeySound,
+            soundStyle: preferences.keySoundStyle,
+            soundEQ: preferences.keySoundEQ,
             hasFullAccess: hasFullAccess
         )
     }
@@ -137,8 +136,17 @@ final class KeyboardViewController: UIInputViewController {
         HapticController.shared.keyboardDidAppear(
             hapticsEnabled: preferences.enableHaptics,
             soundEnabled: preferences.enableKeySound,
+            soundStyle: preferences.keySoundStyle,
+            soundEQ: preferences.keySoundEQ,
             hasFullAccess: hasFullAccess
         )
+        let currentWindowID = view.window.map(ObjectIdentifier.init)
+        let windowChanged = lastHostedWindowID != nil && currentWindowID != lastHostedWindowID
+        lastHostedWindowID = currentWindowID
+        if needsRecoveryAfterDisappear || windowChanged {
+            needsRecoveryAfterDisappear = false
+            recoverRemoteHostingIfNeeded(force: true)
+        }
         rootKeyboardView.documentDidChange()
         rootKeyboardView.checkClipboardForVerificationCode()
         // Ensure warmup is active if mode changed between viewDidLoad and viewDidAppear.
@@ -153,10 +161,14 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillDisappear(animated)
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        needsRecoveryAfterDisappear = true
+    }
+
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         rootKeyboardView.documentDidChange()
-        rootKeyboardView.checkClipboardForVerificationCode()
     }
 
     override func selectionDidChange(_ textInput: UITextInput?) {
@@ -175,6 +187,20 @@ final class KeyboardViewController: UIInputViewController {
         super.didReceiveMemoryWarning()
         HapticController.shared.keyboardDidReceiveMemoryWarning()
         rootKeyboardView.handleMemoryWarning()
+    }
+
+    private func recoverRemoteHostingIfNeeded(force: Bool) {
+        guard isViewLoaded, view.window != nil else { return }
+        if !force && !needsRecoveryAfterDisappear { return }
+
+        view.isHidden = false
+        view.alpha = 1
+        rootKeyboardView.isHidden = false
+        rootKeyboardView.alpha = 1
+        updateKeyboardHeight()
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        rootKeyboardView.recoverAfterWindowReattach()
     }
 
     private func isDeviceLandscape() -> Bool {

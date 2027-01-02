@@ -172,7 +172,7 @@ def word_key(word, ids):
     return key
 
 
-def build_word_bigrams(ids, best_count, max_entries=1_100_000, full=False):
+def build_word_bigrams(ids, best_count, max_entries=1_300_000, full=False):
     """Extract high-confidence 1..4 char word-to-word bigrams from Rime .gram tries."""
     bgw = RIME_IOS / "zh-hans-t-essay-bgw.gram"
     wx = RIME / "wanxiang-lts-zh-hans.gram"
@@ -250,11 +250,11 @@ def build_word_bigrams(ids, best_count, max_entries=1_100_000, full=False):
     if not pairs_len4 and not pairs_len5 and not pairs_len6p and not char_word_pairs:
         return []
 
-    # Length-stratified budget so raw .gram length bias never lets 6..8-char phrases evict 2+2 or 2+3 collocations:
-    # 55% 2+2 (4-char), 23% 2+3/3+2 (5-char), 9% 6..8-char, 13% 1-char <-> word.
-    q4 = int(max_entries * 0.55)
-    q5 = int(max_entries * 0.23)
-    q6 = int(max_entries * 0.09)
+    # Length-stratified budget so raw .gram length bias never lets 6..8-char phrases evict 2+2 or 1-char <-> word collocations:
+    # 48% 2+2 (4-char), 22% 2+3/3+2 (5-char), 8% 6..8-char, 22% 1-char <-> word.
+    q4 = int(max_entries * 0.48)
+    q5 = int(max_entries * 0.22)
+    q6 = int(max_entries * 0.08)
     qc = max_entries - q4 - q5 - q6
     strata = [
         (pairs_len4, q4),
@@ -380,22 +380,101 @@ def build_exact_abbrevs(ids, best_count, best_pinyin, full=False):
     return capped
 
 
-def write_t9c5(phrases, offsets, records, text_bytes, lattice, word_bigrams, abbrevs, output_path=OUTPUT):
+def encode_p26_initials(initials_str):
+    """Pack 2..4 lowercase ASCII initials ('a'..'z' -> 0..25, 5 bits each) into UInt64: (len << 60) | packed."""
+    vals = []
+    for ch in initials_str.lower():
+        if "a" <= ch <= "z":
+            vals.append(ord(ch) - 97)
+        elif ch in (" ", "'"):
+            continue
+        else:
+            return None
+    n = len(vals)
+    if n < 2 or n > 4:
+        return None
+    packed = 0
+    for v in vals:
+        packed = (packed << 5) | v
+    return (n << 60) | packed
+
+
+def build_p26_native_abbrevs(ids, best_count, best_pinyin, full=False):
+    """Build sorted T9C6 26-key collision-free initial-keyed word index (2..4 chars, 16 bytes/entry).
+    Supports both pure-initial and arbitrary full+initial mixed matching using true per-char readings."""
+    by_key_word = {}
+    for word, initials, prio in CURATED_ABBREVS:
+        wkey = word_key(word, ids)
+        pkey = encode_p26_initials(initials)
+        if wkey is None or pkey is None or not (2 <= len(word) <= 4):
+            continue
+        by_key_word[(pkey, word)] = (prio, (wkey << 16) | (len(word) << 8) | (prio & 0xFF))
+
+    for word, count in best_count.items():
+        n = len(word)
+        if not (2 <= n <= 4):
+            continue
+        tier = quantize_tier(count)
+        if full:
+            min_tier = 3 if n == 2 else (3 if n == 3 else 3)
+        else:
+            min_tier = 4 if n == 2 else (3 if n == 3 else 3)
+        if tier < min_tier:
+            continue
+        pinyin = best_pinyin.get(word, "")
+        syllables = pinyin.split()
+        if len(syllables) != n:
+            continue
+        initials = "".join(s[0] for s in syllables if s)
+        if len(initials) != n:
+            continue
+        pkey = encode_p26_initials(initials)
+        wkey = word_key(word, ids)
+        if pkey is None or wkey is None:
+            continue
+        prio = min(119, tier * 8 + (4 if n == 4 else 0))
+        prev = by_key_word.get((pkey, word))
+        if prev is None or prio > prev[0]:
+            by_key_word[(pkey, word)] = (prio, (wkey << 16) | (n << 8) | (prio & 0xFF))
+
+    items = [(pkey, prio, payload) for (pkey, _), (prio, payload) in by_key_word.items()]
+    items.sort(key=lambda it: (it[0], -it[1], it[2]))
+    capped = []
+    prev_key = None
+    run = 0
+    for pkey, _, payload in items:
+        n = (pkey >> 60) & 0xF
+        if full:
+            max_per_key = 96 if n == 2 else (24 if n == 3 else 18)
+        else:
+            max_per_key = 64 if n == 2 else (20 if n == 3 else 16)
+        if pkey == prev_key:
+            run += 1
+            if run > max_per_key:
+                continue
+        else:
+            prev_key = pkey
+            run = 1
+        capped.append((pkey, payload))
+    return capped
+
+
+def write_t9c6(phrases, offsets, records, text_bytes, lattice, word_bigrams, abbrevs, p26_abbrevs, output_path=OUTPUT):
     output_path.parent.mkdir(parents=True, exist_ok=True)
     text_end = 32 + 8 * len(phrases) + 4097 * 4 + 4 * len(records) + len(text_bytes)
     pad = (-text_end) % 8
     with output_path.open("wb") as out:
-        # 32-byte header (8-byte aligned): magic, phrases, records, text_len, lattice, word_bigrams, abbrevs, reserved.
+        # 32-byte header (8-byte aligned): magic, phrases, records, text_len, lattice, word_bigrams, abbrevs, p26_abbrevs.
         out.write(struct.pack(
             "<4sIIIIIII",
-            b"T9C5",
+            b"T9C6",
             len(phrases),
             len(records),
             len(text_bytes),
             len(lattice),
             len(word_bigrams),
             len(abbrevs),
-            0,
+            len(p26_abbrevs),
         ))
         out.write(struct.pack(f"<{len(phrases)}Q", *phrases))
         out.write(struct.pack("<4097I", *offsets))
@@ -409,10 +488,12 @@ def write_t9c5(phrases, offsets, records, text_bytes, lattice, word_bigrams, abb
             out.write(struct.pack(f"<{len(word_bigrams)}Q", *word_bigrams))
         for digit_key, payload in abbrevs:
             out.write(struct.pack("<QQ", digit_key, payload))
+        for p26_key, payload in p26_abbrevs:
+            out.write(struct.pack("<QQ", p26_key, payload))
 
 
 def upgrade_existing(existing_path, full=False, output_path=OUTPUT):
-    """Preserve Cassotis character LM tables from an existing Mandarin.t9 and rebuild T9C5 phrases + lattice + word bigrams + abbrevs."""
+    """Preserve Cassotis character LM tables from an existing Mandarin.t9 and rebuild T9C6 phrases + lattice + word bigrams + abbrevs + p26_abbrevs."""
     raw = existing_path.read_bytes()
     magic = raw[:4]
     if magic in (b"T9C1", b"T9C2"):
@@ -421,7 +502,7 @@ def upgrade_existing(existing_path, full=False, output_path=OUTPUT):
     elif magic in (b"T9C3", b"T9C4"):
         _, phrase_count, record_count, text_len, _, _ = struct.unpack_from("<4sIIIII", raw, 0)
         header_size = 24
-    elif magic == b"T9C5":
+    elif magic in (b"T9C5", b"T9C6"):
         _, phrase_count, record_count, text_len, _, _, _, _ = struct.unpack_from("<4sIIIIIII", raw, 0)
         header_size = 32
     else:
@@ -446,9 +527,10 @@ def upgrade_existing(existing_path, full=False, output_path=OUTPUT):
     phrases, lattice, best_count, best_pinyin = build_weighted_phrases_and_lattice(ids, full=full)
     word_bigrams = build_word_bigrams(ids, best_count, full=full)
     abbrevs = build_exact_abbrevs(ids, best_count, best_pinyin, full=full)
-    write_t9c5(phrases, offsets, records, text_bytes, lattice, word_bigrams, abbrevs, output_path=output_path)
-    tag = "T9C5-FULL" if full else "T9C5"
-    print(f"Upgraded to {tag}: {len(ids)} characters, {len(phrases)} weighted phrases, {len(lattice)} word-lattice edges, {len(word_bigrams)} word-bigrams, {len(abbrevs)} exact-pinyin abbrevs, {record_count} transitions, {output_path.stat().st_size} bytes -> {output_path}")
+    p26_abbrevs = build_p26_native_abbrevs(ids, best_count, best_pinyin, full=full)
+    write_t9c6(phrases, offsets, records, text_bytes, lattice, word_bigrams, abbrevs, p26_abbrevs, output_path=output_path)
+    tag = "T9C6-FULL" if full else "T9C6"
+    print(f"Upgraded to {tag}: {len(ids)} characters, {len(phrases)} weighted phrases, {len(lattice)} word-lattice edges, {len(word_bigrams)} word-bigrams, {len(abbrevs)} t9-abbrevs, {len(p26_abbrevs)} p26-abbrevs, {record_count} transitions, {output_path.stat().st_size} bytes -> {output_path}")
 
 
 def compile_model(source):
@@ -476,6 +558,7 @@ def compile_model(source):
     phrases, lattice, best_count, best_pinyin = build_weighted_phrases_and_lattice(ids)
     word_bigrams = build_word_bigrams(ids, best_count)
     abbrevs = build_exact_abbrevs(ids, best_count, best_pinyin)
+    p26_abbrevs = build_p26_native_abbrevs(ids, best_count, best_pinyin)
 
     # Store the gain over a shorter history. Unseen pairs have a -0.875
     # penalty, unseen triples add nothing. Quantize to eighths of a log unit.
@@ -508,8 +591,8 @@ def compile_model(source):
         records.extend(sorted(bucket))
         offsets.append(len(records))
     text = "".join(alphabet).encode()
-    write_t9c5(phrases, offsets, records, text, lattice, word_bigrams, abbrevs)
-    print(f"{len(chars)} characters, {len(phrases)} weighted phrases, {len(lattice)} word-lattice edges, {len(word_bigrams)} word-bigrams, {len(abbrevs)} exact-pinyin abbrevs, {len(records)} transitions, {OUTPUT.stat().st_size} bytes")
+    write_t9c6(phrases, offsets, records, text, lattice, word_bigrams, abbrevs, p26_abbrevs)
+    print(f"{len(chars)} characters, {len(phrases)} weighted phrases, {len(lattice)} word-lattice edges, {len(word_bigrams)} word-bigrams, {len(abbrevs)} t9-abbrevs, {len(p26_abbrevs)} p26-abbrevs, {len(records)} transitions, {OUTPUT.stat().st_size} bytes")
 
 
 if __name__ == "__main__":

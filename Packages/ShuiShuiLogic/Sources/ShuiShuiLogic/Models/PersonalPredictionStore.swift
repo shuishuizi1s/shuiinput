@@ -122,6 +122,30 @@ public final class PersonalPredictionStore {
         save()
     }
 
+    /// Reverts a recently recorded bigram transition when the user immediately deletes the committed word.
+    public func undoTransition(from previous: String, to next: String) {
+        let prev = previous.trimmingCharacters(in: .whitespacesAndNewlines)
+        let curr = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prev.isEmpty, !curr.isEmpty else { return }
+        reloadIfNeeded()
+        guard var entries = store.contexts[prev],
+              let idx = entries.firstIndex(where: { $0.word == curr }) else {
+            return
+        }
+        store.seq += 1
+        if entries[idx].count <= 1 {
+            entries.remove(at: idx)
+        } else {
+            entries[idx].count -= 1
+        }
+        if entries.isEmpty {
+            store.contexts.removeValue(forKey: prev)
+        } else {
+            store.contexts[prev] = entries
+        }
+        save()
+    }
+
     /// Returns learned continuations after `word`, matching longest suffix first (up to 4 chars).
     /// Requires `minCount` (default 3) so casual co-occurrences do not override built-in predictions.
     public func predictions(after word: String, limit: Int = 4, minCount: Int = 3) -> [String] {

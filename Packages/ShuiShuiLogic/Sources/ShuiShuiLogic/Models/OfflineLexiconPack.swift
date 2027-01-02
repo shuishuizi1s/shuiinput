@@ -35,10 +35,15 @@ public struct OfflineLexiconManifest: Codable, Sendable, Equatable {
 /// writable database locks inside the App Group container.
 public enum OfflineLexiconPackLayout {
     public static let fullMandarinFileName = "Mandarin_full.t9"
+    public static let fullWanxiangGrammarFileName = "wanxiang-lts-zh-hans.gram"
     public static let manifestFileName = "manifest.json"
 
     public static var requiredFileNames: [String] {
         [fullMandarinFileName]
+    }
+
+    public static var allowedFileNames: [String] {
+        [fullMandarinFileName, fullWanxiangGrammarFileName]
     }
 
     public static func installedMandarinFullURL(
@@ -49,6 +54,29 @@ public enum OfflineLexiconPackLayout {
             return nil
         }
         return dir.appendingPathComponent(fullMandarinFileName)
+    }
+
+    /// Resolves an installed read-only `wanxiang-lts-zh-hans.gram` file in the App Group container,
+    /// checking `LexiconPacks/full` first and falling back to `Library/Caches`.
+    public static func installedWanxiangGrammarURL(
+        in containerURL: URL = ShuiShuiAppGroup.containerURL(),
+        fileManager: FileManager = .default
+    ) -> URL? {
+        let candidates = [
+            fullPackDirectory(in: containerURL),
+            containerURL.appendingPathComponent("Library/Caches", isDirectory: true),
+        ]
+        for dir in candidates {
+            let url = dir.appendingPathComponent(fullWanxiangGrammarFileName)
+            guard let attrs = try? fileManager.attributesOfItem(atPath: url.path),
+                  let size = attrs[.size] as? NSNumber,
+                  size.int64Value > 0,
+                  fileManager.isReadableFile(atPath: url.path) else {
+                continue
+            }
+            return url
+        }
+        return nil
     }
 
     public static func fullPackDirectory(
@@ -200,7 +228,7 @@ public enum OfflineLexiconArchiveExtractor {
     public static func extract(
         from archiveURL: URL,
         to destinationDir: URL,
-        allowedFileNames: Set<String> = Set(OfflineLexiconPackLayout.requiredFileNames),
+        allowedFileNames: Set<String> = Set(OfflineLexiconPackLayout.allowedFileNames),
         fileManager: FileManager = .default,
         onProgress: ((Double) -> Void)? = nil
     ) throws {

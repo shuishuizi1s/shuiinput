@@ -11,22 +11,38 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
     private static let defaultPageLimit = 20
     private static let userFreqStorageKey = "ss.standalone.pinyin26.userfreq.v1"
     private static let appliedResetGenKey = "ss.standalone.appliedUserDictResetGeneration"
-    private static let maxUserFreqKeys = 600
+    private static let maxUserFreqKeys = 3000
+    private static let userFreqTrimTarget = 2600
     private static let hansToHant = StringTransform(rawValue: "Hans-Hant")
 
     private let preferences: PreferencesStore
     private let userDictStore: UserDictionaryStore?
+    private let personalFreqStore: T9PersonalFrequencyStore
+    private let personalPredictionStore: PersonalPredictionStore
+    private let touchOffsetLearner: TouchOffsetLearner
     private let lock = NSLock()
+
+    private struct LearnedCommitRecord {
+        let committedText: String
+        let userFreqCodes: [(code: String, text: String)]
+        let t9Records: [(digits: String, text: String, reading: String?, wasCorrection: Bool)]
+        let transitions: [(from: String, to: String)]
+        let touchUndoToken: TouchOffsetLearner.UndoToken?
+    }
+    private var lastLearnedCommit: LearnedCommitRecord?
 
     private var currentSchema: String = "shuishui_pinyin_smart"
     private var started: Bool = false
     private var enableEmoji: Bool = true
     private var traditionalChinese: Bool = false
+    private var enableFuzzyPinyin: Bool = false
+    private var decodingProfile: DecodingProfile = .daily
     private var wubiAutoCommit: Bool = true
 
     // Active composition state
     private var rawInput: String = ""
     private var documentPrecedingContext: String = ""
+    private var currentPinyinTouches: [LetterTouch?] = []
     private var committedSegments: [(text: String, raw: String)] = []
     private var cachedPinyinEntries: [Pinyin26Entry] = []
     private var cachedWubiEntries: [Wubi86Table.Entry] = []
@@ -44,7 +60,9 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
 
     public init(
         preferences: PreferencesStore = PreferencesStore(),
-        userDictionaryStore: UserDictionaryStore? = nil
+        userDictionaryStore: UserDictionaryStore? = nil,
+        personalFreqStore: T9PersonalFrequencyStore? = nil,
+        touchOffsetLearner: TouchOffsetLearner? = nil
     ) {
         self.preferences = preferences
         #if os(macOS)
@@ -52,12 +70,73 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
         #else
         self.userDictStore = userDictionaryStore
         #endif
+        self.personalFreqStore = personalFreqStore ?? T9PersonalFrequencyStore(defaults: preferences.storageDefaults)
+        self.personalPredictionStore = PersonalPredictionStore(defaults: preferences.storageDefaults)
+        self.touchOffsetLearner = touchOffsetLearner ?? TouchOffsetLearner(defaults: preferences.storageDefaults)
         self.enableEmoji = preferences.enableEmojiCandidates
         self.traditionalChinese = preferences.traditionalChinese
+        self.enableFuzzyPinyin = preferences.enableFuzzyPinyin
+        self.decodingProfile = preferences.decodingProfile
+    }
+
+    /// Exposes the underlying shared personal frequency store so T9 and 26-key/double-pinyin
+    /// share one live in-memory and on-disk learning store with zero cross-keyboard sync delay.
+    public var sharedPersonalFrequencyStore: T9PersonalFrequencyStore {
+        personalFreqStore
+    }
+
+    /// Exposes the shared online per-key 2D touch offset learner.
+    public var sharedTouchOffsetLearner: TouchOffsetLearner {
+        touchOffsetLearner
+    }
+
+    /// Reverts the most recent learned commit (user frequency, personal frequency, bigram transition,
+    /// and 2D touch offset update) when the user immediately backspaces the committed text.
+    @discardableResult
+    public func undoLastLearnedCommit(matchingText text: String? = nil) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let record = lastLearnedCommit else { return false }
+        if let text, !text.isEmpty, record.committedText != text {
+            return false
+        }
+        lastLearnedCommit = nil
+        for item in record.userFreqCodes {
+            undoUserFreqLocked(code: item.code, text: item.text)
+        }
+        for item in record.t9Records {
+            personalFreqStore.undoSelection(
+                digits: item.digits,
+                text: item.text,
+                reading: item.reading,
+                wasCorrection: item.wasCorrection
+            )
+        }
+        for tr in record.transitions {
+            personalPredictionStore.undoTransition(from: tr.from, to: tr.to)
+        }
+        if let token = record.touchUndoToken {
+            touchOffsetLearner.undo(token)
+        }
+        return true
+    }
+
+    public func setDecodingProfile(_ profile: DecodingProfile) {
+        lock.lock()
+        defer { lock.unlock() }
+        decodingProfile = profile
     }
 
     /// Supplies preceding text before the cursor so the first word in the composition can be scored
     /// against `WanxiangGrammar` and language-model context.
+    /// Supplies recent 26-key touch coordinates (`LetterTouch`) so `Pinyin26Decoder` can weight
+    /// QWERTY neighbor typo edges directly by finger proximity inside the Lattice.
+    public func setPinyinTouches(_ touches: [LetterTouch?]) {
+        lock.lock()
+        defer { lock.unlock() }
+        currentPinyinTouches = touches
+    }
+
     public func setPrecedingContext(_ text: String) {
         lock.lock()
         defer { lock.unlock() }
@@ -98,6 +177,8 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
         }
         enableEmoji = preferences.enableEmojiCandidates
         traditionalChinese = preferences.traditionalChinese
+        enableFuzzyPinyin = preferences.enableFuzzyPinyin
+        decodingProfile = preferences.decodingProfile
         started = true
         return true
     }
@@ -105,13 +186,26 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
     @discardableResult
     public func warmUpSchema(_ schemaID: String) -> Bool {
         _ = selectSchema(schemaID)
-        if schemaID == InputMode.wubi86.rimeSchemaID {
+        if schemaID == InputMode.wubi86.rimeSchemaID || schemaID == "mac_wubi_lookup" {
             Wubi86Table.prepare()
+            Wubi86Table.shared.prepareReverseIndexAsync(qos: .utility)
             T9StandaloneResources.prepare()
+            T9PinyinSession.prepareSentenceDecoder()
         } else {
             T9PinyinSession.prepareStandaloneResources()
         }
         return true
+    }
+
+    /// Asynchronously pre-warms both the Wubi86 reverse-code index and the Pinyin sentence decoder
+    /// off the main thread so switching to `z`-key reverse lookup in Wubi mode never drops frames.
+    public func warmUpWubiLookupAsync(highPriority: Bool = false) {
+        let qos: DispatchQoS.QoSClass = highPriority ? .userInitiated : .utility
+        Wubi86Table.shared.prepareReverseIndexAsync(qos: qos)
+        DispatchQueue.global(qos: qos).async {
+            Wubi86Table.prepare()
+            T9PinyinSession.prepareSentenceDecoder()
+        }
     }
 
     public func setOption(_ option: String, value: Bool) {
@@ -121,6 +215,10 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
             enableEmoji = value
         } else if option == "traditionalization" {
             traditionalChinese = value
+        } else if option == "fuzzy_pinyin" {
+            enableFuzzyPinyin = value
+        } else if option == "sentence_first" {
+            decodingProfile = value ? .sentence : .daily
         } else if option == "wubi_auto_commit" {
             wubiAutoCommit = value
         }
@@ -269,24 +367,92 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
             let fullText = committedPrefix + entry.text
             let fullRawCode = (committedSegments.map(\.raw).joined() + consumedRaw)
                 .replacingOccurrences(of: "'", with: "")
-            let maxLearnedChars = userDictStore != nil ? 12 : 6
+            let maxLearnedChars = userDictStore != nil ? 12 : 8
+            var learnedUserFreq: [(code: String, text: String)] = []
+            var learnedT9: [(digits: String, text: String, reading: String?, wasCorrection: Bool)] = []
+            var learnedTransitions: [(from: String, to: String)] = []
+            var touchUndoToken: TouchOffsetLearner.UndoToken?
             if !entry.isEmojiOrSymbol && !entry.isTypoCorrection, !fullRawCode.isEmpty, fullText.count <= maxLearnedChars {
                 recordUserFreqLocked(code: fullRawCode, text: fullText)
-                // For double pinyin, also learn under the canonical full-pinyin reading so both schemes benefit.
+                learnedUserFreq.append((fullRawCode, fullText))
+                if dpScheme == nil, (1...T9PersonalFrequencyStore.maxLearnedTextLength).contains(fullText.count) {
+                    let canonicalReading = (committedSegments.isEmpty && !entry.reading.isEmpty) ? entry.reading : fullRawCode
+                    let t9Digits = T9PinyinSession.digits(for: canonicalReading)
+                    if !t9Digits.isEmpty {
+                        personalFreqStore.recordSelection(
+                            digits: t9Digits,
+                            text: fullText,
+                            reading: canonicalReading,
+                            wasCorrection: index > 0
+                        )
+                        learnedT9.append((t9Digits, fullText, canonicalReading, index > 0))
+                    }
+                }
+                let prevCtx = committedSegments.last?.text ?? trailingChineseWord(from: documentPrecedingContext)
+                if !prevCtx.isEmpty {
+                    personalPredictionStore.recordTransition(from: prevCtx, to: entry.text)
+                    learnedTransitions.append((prevCtx, entry.text))
+                }
+                // For double pinyin, also learn under the canonical full-pinyin reading so all schemes (26-key, double pinyin, T9) benefit.
                 if let dpScheme,
                    let fullPy = DoublePinyinTranslator.primaryFullPinyin(for: fullRawCode, scheme: dpScheme)
                 {
                     let compactFull = fullPy.replacingOccurrences(of: " ", with: "")
                     if !compactFull.isEmpty && compactFull != fullRawCode {
                         recordUserFreqLocked(code: compactFull, text: fullText)
+                        learnedUserFreq.append((compactFull, fullText))
+                    }
+                    if (1...T9PersonalFrequencyStore.maxLearnedTextLength).contains(fullText.count) {
+                        let t9Digits = T9PinyinSession.digits(for: fullPy)
+                        if !t9Digits.isEmpty {
+                            personalFreqStore.recordSelection(
+                                digits: t9Digits,
+                                text: fullText,
+                                reading: fullPy,
+                                wasCorrection: index > 0
+                            )
+                            learnedT9.append((t9Digits, fullText, fullPy, index > 0))
+                        }
                     }
                 }
+                // Online per-key 2D touch offset learning for clean, non-typo 26-key full-pinyin commits.
+                if dpScheme == nil, committedSegments.isEmpty, !currentPinyinTouches.isEmpty {
+                    let cleanBytes = Array(fullRawCode.lowercased().utf8)
+                    let readingCompact = entry.reading.replacingOccurrences(of: " ", with: "").lowercased()
+                    if readingCompact == fullRawCode.lowercased(), cleanBytes.count == currentPinyinTouches.count {
+                        var samples: [(UInt8, LetterTouch)] = []
+                        samples.reserveCapacity(cleanBytes.count)
+                        for i in 0..<cleanBytes.count {
+                            if let t = currentPinyinTouches[i] {
+                                samples.append((cleanBytes[i], t))
+                            }
+                        }
+                        touchUndoToken = touchOffsetLearner.record(samples: samples)
+                    }
+                }
+            }
+            if !learnedUserFreq.isEmpty || !learnedT9.isEmpty || !learnedTransitions.isEmpty || touchUndoToken != nil {
+                lastLearnedCommit = LearnedCommitRecord(
+                    committedText: fullText,
+                    userFreqCodes: learnedUserFreq,
+                    t9Records: learnedT9,
+                    transitions: learnedTransitions,
+                    touchUndoToken: touchUndoToken
+                )
+            } else {
+                lastLearnedCommit = nil
             }
             clearCompositionLocked()
             return CompositionState(preedit: "", committedText: fullText, candidates: [], hasMoreCandidates: false)
         }
 
         // Partial commit: keep remaining raw letters and re-decode with updated preceding context.
+        if !entry.isEmojiOrSymbol && !entry.isTypoCorrection {
+            let prevCtx = committedSegments.last?.text ?? trailingChineseWord(from: documentPrecedingContext)
+            if !prevCtx.isEmpty {
+                personalPredictionStore.recordTransition(from: prevCtx, to: entry.text)
+            }
+        }
         committedSegments.append((text: entry.text, raw: consumedRaw))
         rawInput = remainingRaw
         if let dpScheme {
@@ -325,6 +491,8 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
         guard let model = T9SentenceDecoder.shared else { return [] }
         let committedPrefix = committedSegments.map(\.text).joined()
         let effectiveContext = documentPrecedingContext + committedPrefix
+        let freqSnap = personalFreqStore.makeDecodeSnapshot()
+        let predSnap = personalPredictionStore.makeDecodeSnapshot()
         let pool: [Pinyin26Entry]
         if let dpScheme = DoublePinyinTranslator.Scheme(schemaID: currentSchema) {
             pool = model.decodeDoublePinyinPool(
@@ -334,6 +502,8 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
                 enableEmoji: enableEmoji,
                 traditionalChinese: traditionalChinese,
                 userFreq: userFreq,
+                freqSnapshot: freqSnap,
+                predSnapshot: predSnap,
                 maxCount: needed
             )
         } else {
@@ -343,7 +513,13 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
                 precedingContext: effectiveContext,
                 enableEmoji: enableEmoji,
                 traditionalChinese: traditionalChinese,
+                enableFuzzyPinyin: enableFuzzyPinyin,
+                decodingProfile: decodingProfile,
                 userFreq: userFreq,
+                freqSnapshot: freqSnap,
+                predSnapshot: predSnap,
+                touches: currentPinyinTouches,
+                touchOffsets: touchOffsetLearner.makeSnapshot(),
                 maxCount: needed
             )
         }
@@ -379,6 +555,7 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
         lock.lock()
         defer { lock.unlock() }
         flushUserFreqLocked()
+        T9SentenceDecoder.releaseFuzzyTables()
         if rawInput.isEmpty && committedSegments.isEmpty {
             cachedPinyinEntries.removeAll()
             cachedWubiEntries.removeAll()
@@ -479,7 +656,8 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
         let query = rawInput.hasPrefix("z") ? String(rawInput.dropFirst()) : rawInput
         guard !query.isEmpty else {
             cachedPinyinEntries.removeAll()
-            return CompositionState(preedit: "z〔输入拼音查五笔〕", committedText: nil, candidates: [], hasMoreCandidates: false)
+            warmUpWubiLookupAsync(highPriority: true)
+            return CompositionState(preedit: rawInput, committedText: nil, candidates: [], hasMoreCandidates: false)
         }
         guard let model = T9SentenceDecoder.shared else {
             return CompositionState(preedit: rawInput, committedText: nil, candidates: [], hasMoreCandidates: false)
@@ -558,6 +736,8 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
             enableEmoji: enableEmoji,
             traditionalChinese: traditionalChinese,
             userFreq: userFreq,
+            freqSnapshot: personalFreqStore.makeDecodeSnapshot(),
+            predSnapshot: personalPredictionStore.makeDecodeSnapshot(),
             maxCount: limit + 1
         )
         let hasMore = pool.count > limit
@@ -595,7 +775,13 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
             precedingContext: effectiveContext,
             enableEmoji: enableEmoji,
             traditionalChinese: traditionalChinese,
+            enableFuzzyPinyin: enableFuzzyPinyin,
+            decodingProfile: decodingProfile,
             userFreq: userFreq,
+            freqSnapshot: personalFreqStore.makeDecodeSnapshot(),
+            predSnapshot: personalPredictionStore.makeDecodeSnapshot(),
+            touches: currentPinyinTouches,
+            touchOffsets: touchOffsetLearner.makeSnapshot(),
             maxCount: limit + 1
         )
         let hasMore = pool.count > limit
@@ -625,6 +811,7 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
         switch currentSchema {
         case "shuishui_pinyin_typo": return .enhanced
         case "shuishui_pinyin_smart": return .standard
+        case "shuishui_pinyin_conservative": return .conservative
         default: return .off
         }
     }
@@ -654,9 +841,25 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
 
     private func clearCompositionLocked() {
         rawInput = ""
+        currentPinyinTouches.removeAll(keepingCapacity: true)
         committedSegments.removeAll(keepingCapacity: true)
         cachedPinyinEntries.removeAll(keepingCapacity: true)
         cachedWubiEntries.removeAll(keepingCapacity: true)
+    }
+
+    private func trailingChineseWord(from text: String) -> String {
+        guard !text.isEmpty else { return "" }
+        var scalars: [UnicodeScalar] = []
+        for s in text.unicodeScalars.reversed() {
+            if s.properties.isIdeographic {
+                scalars.append(s)
+                if scalars.count == 4 { break }
+            } else if !scalars.isEmpty {
+                break
+            }
+        }
+        guard !scalars.isEmpty else { return "" }
+        return String(String.UnicodeScalarView(scalars.reversed()))
     }
 
     private func transformTextIfNeeded(_ text: String, isEmoji: Bool) -> String {
@@ -706,12 +909,35 @@ public final class StandaloneChineseEngine: InputEngineProtocol {
         if userFreq.count > Self.maxUserFreqKeys {
             // Trim lowest-count entries to keep storage compact.
             let sorted = userFreq.sorted { ($0.value.values.max() ?? 0) > ($1.value.values.max() ?? 0) }
-            userFreq = Dictionary(uniqueKeysWithValues: sorted.prefix(Self.maxUserFreqKeys - 80).map { ($0.key, $0.value) })
+            userFreq = Dictionary(uniqueKeysWithValues: sorted.prefix(Self.userFreqTrimTarget).map { ($0.key, $0.value) })
         }
         userFreqDirty = true
     }
 
+    private func undoUserFreqLocked(code: String, text: String) {
+        if userDictStore != nil {
+            if var bucket = userFreq[code], let current = bucket[text] {
+                if current <= 1 {
+                    bucket.removeValue(forKey: text)
+                } else {
+                    bucket[text] = current - 1
+                }
+                userFreq[code] = bucket.isEmpty ? nil : bucket
+            }
+            return
+        }
+        guard var bucket = userFreq[code], let current = bucket[text] else { return }
+        if current <= 1 {
+            bucket.removeValue(forKey: text)
+        } else {
+            bucket[text] = current - 1
+        }
+        userFreq[code] = bucket.isEmpty ? nil : bucket
+        userFreqDirty = true
+    }
+
     private func flushUserFreqLocked() {
+        touchOffsetLearner.flushPendingSave()
         if let store = userDictStore {
             store.flush()
             return

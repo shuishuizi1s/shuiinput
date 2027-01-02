@@ -14,6 +14,7 @@ private final class NotificationDelegate: NSObject, UIApplicationDelegate {
 @main
 struct ShuiShuiInputApp: App {
     @UIApplicationDelegateAdaptor(NotificationDelegate.self) private var notifications
+
     var body: some Scene {
         WindowGroup {
             ContentView()

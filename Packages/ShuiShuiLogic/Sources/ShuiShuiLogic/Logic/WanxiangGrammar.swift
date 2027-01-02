@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import os
 
@@ -31,14 +32,24 @@ public final class WanxiangGrammar: @unchecked Sendable {
         public static let `default` = Configuration()
     }
 
+    fileprivate enum Format: Sendable {
+        case doubleArray
+        case liteHash
+    }
+
     private struct Storage {
         var mappedData: Data?
         var daSize: Int
+        var format: Format
     }
 
     private static let headerSize = 44
     private static let daSizeOffset = 36
     private static let magicPrefix: [UInt8] = Array("Rime::Grammar/".utf8)
+    private static let liteMagic: [UInt8] = Array("Shui::GramLite/1".utf8)
+    private static let liteHeaderSize = 24
+    private static let liteBucketCount = 65536
+    private static let liteEntriesOffset = 24 + (65536 + 1) * 4
     public static let valueScale: Double = 10000.0
 
     public let fileURL: URL
@@ -46,33 +57,39 @@ public final class WanxiangGrammar: @unchecked Sendable {
 
     private let lock: OSAllocatedUnfairLock<Storage>
 
-    /// Opens and memory-maps a `Rime::Grammar/1.0` `.gram` file without heap copying.
+    /// Opens and memory-maps a `Rime::Grammar/1.0` or `Shui::GramLite/1` `.gram` file without heap copying.
     /// Returns `nil` if the file cannot be mapped or fails header/bounds validation.
     public init?(fileURL: URL, configuration: Configuration = .default) {
         guard let data = try? Data(contentsOf: fileURL, options: .alwaysMapped) else {
             return nil
         }
-        guard let daSize = Self.validateHeader(data) else {
+        guard let (format, daSize) = Self.validateHeader(data) else {
             return nil
         }
+        Self.applyRandomMadvise(data)
         self.fileURL = fileURL
         self.configuration = configuration
-        self.lock = OSAllocatedUnfairLock(initialState: Storage(mappedData: data, daSize: daSize))
+        self.lock = OSAllocatedUnfairLock(initialState: Storage(mappedData: data, daSize: daSize, format: format))
     }
 
     /// Initializes from an in-memory `Data` buffer (primarily for unit tests).
     internal init?(data: Data, fileURL: URL = URL(fileURLWithPath: "/dev/null"), configuration: Configuration = .default) {
-        guard let daSize = Self.validateHeader(data) else {
+        guard let (format, daSize) = Self.validateHeader(data) else {
             return nil
         }
         self.fileURL = fileURL
         self.configuration = configuration
-        self.lock = OSAllocatedUnfairLock(initialState: Storage(mappedData: data, daSize: daSize))
+        self.lock = OSAllocatedUnfairLock(initialState: Storage(mappedData: data, daSize: daSize, format: format))
     }
 
     /// Whether the underlying `mmap` backing store is currently loaded.
     public var isLoaded: Bool {
         lock.withLock { $0.mappedData != nil && $0.daSize > 0 }
+    }
+
+    /// Whether this grammar uses the compact pruned `Shui::GramLite/1` hash table (where misses mean "pruned", not "ungrammatical").
+    public var isLite: Bool {
+        lock.withLock { $0.format == .liteHash }
     }
 
     /// Number of `UInt32` units in the Double-Array Trie (`0` after `releaseMemory()`).
@@ -88,22 +105,45 @@ public final class WanxiangGrammar: @unchecked Sendable {
         }
     }
 
+    /// Advises the OS to drop clean page-cache pages for the mapped `.gram` without unmapping it.
+    public func adviseDontNeed() {
+        lock.withLock { state in
+            guard let data = state.mappedData, data.count > 0 else { return }
+            data.withUnsafeBytes { raw in
+                if let base = raw.baseAddress {
+                    _ = madvise(UnsafeMutableRawPointer(mutating: base), raw.count, MADV_DONTNEED)
+                }
+            }
+        }
+    }
+
+    private static func applyRandomMadvise(_ data: Data) {
+        guard data.count > 0 else { return }
+        data.withUnsafeBytes { raw in
+            if let base = raw.baseAddress {
+                _ = madvise(UnsafeMutableRawPointer(mutating: base), raw.count, MADV_RANDOM)
+            }
+        }
+    }
+
     /// Reloads the memory-mapped `.gram` file from `fileURL` after `releaseMemory()`.
     @discardableResult
     public func reload() -> Bool {
         guard let data = try? Data(contentsOf: fileURL, options: .alwaysMapped),
-              let daSize = Self.validateHeader(data)
+              let (format, daSize) = Self.validateHeader(data)
         else {
             return false
         }
+        Self.applyRandomMadvise(data)
         lock.withLock { state in
             state.mappedData = data
             state.daSize = daSize
+            state.format = format
         }
         return true
     }
 
-    /// Exact lookup in the Double-Array Trie. Returns the raw positive scaled log-weight or `nil`.
+    /// Exact lookup in the grammar table. Returns the raw positive scaled log-weight or `nil`.
     public func rawValue(for key: String) -> UInt32? {
         guard !key.isEmpty else { return nil }
         return lock.withLock { state in
@@ -112,6 +152,7 @@ public final class WanxiangGrammar: @unchecked Sendable {
                 Self.lookup(
                     raw: raw,
                     daSize: state.daSize,
+                    format: state.format,
                     prefix: nil,
                     word: key.unicodeScalars,
                     appendDollar: false
@@ -124,6 +165,7 @@ public final class WanxiangGrammar: @unchecked Sendable {
     internal struct Reader {
         let raw: UnsafeRawBufferPointer
         let daSize: Int
+        fileprivate let format: Format
         let configuration: Configuration
 
         @inline(__always)
@@ -131,10 +173,22 @@ public final class WanxiangGrammar: @unchecked Sendable {
             WanxiangGrammar.scoreUnlocked(
                 raw: raw,
                 daSize: daSize,
+                format: format,
                 configuration: configuration,
                 context: context,
                 word: word,
                 isRear: isRear
+            )
+        }
+
+        /// Zero-allocation exact n-gram lookup for holistic sliding-window reranking.
+        @inline(__always)
+        func rawValue(for phrase: Substring.UnicodeScalarView) -> UInt32? {
+            WanxiangGrammar.lookupSlice(
+                raw: raw,
+                daSize: daSize,
+                format: format,
+                slice: phrase
             )
         }
     }
@@ -142,15 +196,15 @@ public final class WanxiangGrammar: @unchecked Sendable {
     /// Executes `body` with a lock-free `Reader` while holding the backing `mmap` alive.
     /// Passes `nil` to `body` if memory has been released.
     internal func withReader<R>(_ body: (Reader?) -> R) -> R {
-        let snapshot: (Data, Int)? = lock.withLock { state in
+        let snapshot: (Data, Int, Format)? = lock.withLock { state in
             guard let data = state.mappedData, state.daSize > 0 else { return nil }
-            return (data, state.daSize)
+            return (data, state.daSize, state.format)
         }
-        guard let (data, daSize) = snapshot else {
+        guard let (data, daSize, format) = snapshot else {
             return body(nil)
         }
         return data.withUnsafeBytes { raw in
-            body(Reader(raw: raw, daSize: daSize, configuration: configuration))
+            body(Reader(raw: raw, daSize: daSize, format: format, configuration: configuration))
         }
     }
 
@@ -168,6 +222,7 @@ public final class WanxiangGrammar: @unchecked Sendable {
     private static func scoreUnlocked(
         raw: UnsafeRawBufferPointer,
         daSize: Int,
+        format: Format,
         configuration: Configuration,
         context: String,
         word: String,
@@ -217,6 +272,7 @@ public final class WanxiangGrammar: @unchecked Sendable {
                    let rearVal = Self.lookup(
                        raw: raw,
                        daSize: daSize,
+                       format: format,
                        prefix: tail,
                        word: wordScalars,
                        appendDollar: true
@@ -227,6 +283,7 @@ public final class WanxiangGrammar: @unchecked Sendable {
                 if let val = Self.lookup(
                     raw: raw,
                     daSize: daSize,
+                    format: format,
                     prefix: tail,
                     word: wordScalars,
                     appendDollar: false
@@ -242,6 +299,7 @@ public final class WanxiangGrammar: @unchecked Sendable {
            let rearVal = Self.lookup(
                raw: raw,
                daSize: daSize,
+               format: format,
                prefix: nil,
                word: wordScalars,
                appendDollar: true
@@ -253,6 +311,7 @@ public final class WanxiangGrammar: @unchecked Sendable {
         if let wordVal = Self.lookup(
             raw: raw,
             daSize: daSize,
+            format: format,
             prefix: nil,
             word: wordScalars,
             appendDollar: false
@@ -264,6 +323,7 @@ public final class WanxiangGrammar: @unchecked Sendable {
            let dollarVal = Self.lookup(
                raw: raw,
                daSize: daSize,
+               format: format,
                prefix: nil,
                word: wordScalars,
                appendDollar: true
@@ -278,9 +338,26 @@ public final class WanxiangGrammar: @unchecked Sendable {
 
     // MARK: - Binary Format & Trie Primitives
 
-    private static func validateHeader(_ data: Data) -> Int? {
-        guard data.count >= headerSize else { return nil }
+    private static func validateHeader(_ data: Data) -> (Format, Int)? {
+        guard data.count >= liteHeaderSize else { return nil }
         return data.withUnsafeBytes { raw in
+            var isLite = true
+            for i in 0..<liteMagic.count {
+                if raw[i] != liteMagic[i] {
+                    isLite = false
+                    break
+                }
+            }
+            if isLite {
+                guard data.count >= liteEntriesOffset else { return nil }
+                let count = Int(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: 16, as: UInt32.self)))
+                guard count > 0 else { return nil }
+                let requiredBytes = UInt64(liteEntriesOffset) + UInt64(count) * 8
+                guard UInt64(data.count) >= requiredBytes else { return nil }
+                return (.liteHash, count)
+            }
+
+            guard data.count >= headerSize else { return nil }
             for i in 0..<magicPrefix.count {
                 if raw[i] != magicPrefix[i] {
                     return nil
@@ -291,8 +368,56 @@ public final class WanxiangGrammar: @unchecked Sendable {
             guard daSize > 0 else { return nil }
             let requiredBytes = UInt64(headerSize) + UInt64(daSize) * 4
             guard UInt64(data.count) >= requiredBytes else { return nil }
-            return daSize
+            return (.doubleArray, daSize)
         }
+    }
+
+    @inline(__always)
+    private static func splitmix64(_ x: UInt64) -> UInt64 {
+        var z = x &+ 0x9E37_79B9_7F4A_7C15
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+
+    private static func lookupLiteHash(
+        raw: UnsafeRawBufferPointer,
+        entryCount: Int,
+        prefix: Substring.UnicodeScalarView?,
+        word: String.UnicodeScalarView,
+        appendDollar: Bool
+    ) -> UInt32? {
+        var h: UInt64 = 0x243F_6A88_85A3_08D3
+        if let prefix {
+            for scalar in prefix {
+                h = splitmix64(h ^ UInt64(scalar.value))
+            }
+        }
+        for scalar in word {
+            h = splitmix64(h ^ UInt64(scalar.value))
+        }
+        if appendDollar {
+            h = splitmix64(h ^ 0x24)
+        }
+        let bucket = Int(h >> 48)
+        let tag48 = h & 0x0000_FFFF_FFFF_FFFF
+        let bOff = liteHeaderSize &+ (bucket &* 4)
+        var lo = Int(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: bOff, as: UInt32.self)))
+        var hi = Int(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: bOff &+ 4, as: UInt32.self)))
+        if hi > entryCount { hi = entryCount }
+        while lo < hi {
+            let mid = (lo &+ hi) >> 1
+            let entry = UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: liteEntriesOffset &+ (mid &* 8), as: UInt64.self))
+            let midTag = entry >> 16
+            if midTag < tag48 {
+                lo = mid &+ 1
+            } else if midTag > tag48 {
+                hi = mid
+            } else {
+                return UInt32(entry & 0xFFFF) << 2
+            }
+        }
+        return nil
     }
 
     @inline(__always)
@@ -385,13 +510,67 @@ public final class WanxiangGrammar: @unchecked Sendable {
         }
     }
 
+    private static func lookupSlice(
+        raw: UnsafeRawBufferPointer,
+        daSize: Int,
+        format: Format,
+        slice: Substring.UnicodeScalarView
+    ) -> UInt32? {
+        if format == .liteHash {
+            var h: UInt64 = 0x243F_6A88_85A3_08D3
+            for scalar in slice {
+                h = splitmix64(h ^ UInt64(scalar.value))
+            }
+            let bucket = Int(h >> 48)
+            let tag48 = h & 0x0000_FFFF_FFFF_FFFF
+            let bOff = liteHeaderSize &+ (bucket &* 4)
+            var lo = Int(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: bOff, as: UInt32.self)))
+            var hi = Int(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: bOff &+ 4, as: UInt32.self)))
+            if hi > daSize { hi = daSize }
+            while lo < hi {
+                let mid = (lo &+ hi) >> 1
+                let entry = UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: liteEntriesOffset &+ (mid &* 8), as: UInt64.self))
+                let midTag = entry >> 16
+                if midTag < tag48 {
+                    lo = mid &+ 1
+                } else if midTag > tag48 {
+                    hi = mid
+                } else {
+                    return UInt32(entry & 0xFFFF) << 2
+                }
+            }
+            return nil
+        }
+        var pos = 0
+        for scalar in slice {
+            if !advanceScalar(raw: raw, daSize: daSize, pos: &pos, scalar: scalar) {
+                return nil
+            }
+        }
+        let unit = loadUnit(raw, at: pos)
+        guard hasLeaf(unit) else { return nil }
+        let leafIdx = pos ^ offsetOf(unit)
+        guard leafIdx >= 0 && leafIdx < daSize else { return nil }
+        return valueOf(loadUnit(raw, at: leafIdx))
+    }
+
     private static func lookup(
         raw: UnsafeRawBufferPointer,
         daSize: Int,
+        format: Format,
         prefix: Substring.UnicodeScalarView?,
         word: String.UnicodeScalarView,
         appendDollar: Bool
     ) -> UInt32? {
+        if format == .liteHash {
+            return lookupLiteHash(
+                raw: raw,
+                entryCount: daSize,
+                prefix: prefix,
+                word: word,
+                appendDollar: appendDollar
+            )
+        }
         var pos = 0
         if let prefix {
             for scalar in prefix {

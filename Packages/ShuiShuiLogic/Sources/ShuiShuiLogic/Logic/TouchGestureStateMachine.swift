@@ -286,4 +286,15 @@ public final class TouchGestureStateMachine {
         if heldDuration < 1.8 { return 0.065 }
         return 0.035
     }
+
+    /// Linearly accelerating deletion rate (characters per second) for committed text
+    /// during continuous long-press backspace, driven by display-synced frame steps.
+    /// `repeatElapsed` is the seconds elapsed since continuous repeat began.
+    public static func committedDeleteRate(repeatElapsed: TimeInterval) -> Double {
+        let minRate = 10.0
+        let maxRate = 34.0
+        let rampDuration = 1.6
+        let progress = min(max(repeatElapsed, 0.0), rampDuration) / rampDuration
+        return minRate + (maxRate - minRate) * progress
+    }
 }

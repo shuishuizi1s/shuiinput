@@ -10,16 +10,17 @@ final class EnglishTyping {
         session = EnglishCorrectionSession()
     }
 
-    func insert(_ text: String, into proxy: UITextDocumentProxy, strength: @autoclosure () -> CorrectionStrength, touch: LetterTouch?) {
+    @discardableResult
+    func insert(_ text: String, into proxy: UITextDocumentProxy, strength: @autoclosure () -> CorrectionStrength, touch: LetterTouch?) -> Bool {
         if text == "\n", !session.hasPendingEdit {
             proxy.insertText(text)
-            return
+            return false
         }
         let strength = strength()
         guard strength != .off, allowsCorrection(proxy) else {
             reset()
             proxy.insertText(text)
-            return
+            return false
         }
         if text.count == 1, let ch = text.first, ch.isASCII && ch.isLetter {
             if let id = proxy.safeDocumentIdentifier {
@@ -33,12 +34,13 @@ final class EnglishTyping {
                                          after: proxy.documentContextAfterInput, in: id,
                                          strength: strength, guessesIfMisspelled: guesses) {
                 apply(edit, to: proxy)
-                return
+                return true
             }
         } else {
             reset()
         }
         proxy.insertText(text)
+        return false
     }
 
     func backspace(in proxy: UITextDocumentProxy) {

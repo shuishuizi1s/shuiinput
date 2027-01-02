@@ -137,6 +137,7 @@ func main() throws {
         .deletingLastPathComponent() // repo root
 
     var corpusURL = repoRoot.appendingPathComponent("Scripts/T9Benchmark/corpus_default.tsv")
+    var jsonCorpusPath: String? = nil
     var showAllMisses = true
     var categoryFilter: String? = nil
     var mandarinFullURL: URL? = nil
@@ -152,6 +153,11 @@ func main() throws {
     var i = 0
     while i < args.count {
         switch args[i] {
+        case "--json-corpus":
+            if i + 1 < args.count {
+                jsonCorpusPath = args[i + 1]
+                i += 1
+            }
         case "--corpus":
             if i + 1 < args.count {
                 corpusURL = URL(fileURLWithPath: args[i + 1])
@@ -167,6 +173,8 @@ func main() throws {
                 grammarURL = URL(fileURLWithPath: args[i + 1])
                 i += 1
             }
+        case "--no-grammar":
+            grammarURL = nil
         case "--category":
             if i + 1 < args.count {
                 categoryFilter = args[i + 1]
@@ -178,6 +186,25 @@ func main() throws {
             break
         }
         i += 1
+    }
+
+    if let jsonCorpusPath {
+        if args.contains("--perf-bench") {
+            try runPerfBenchmark(
+                corpusPath: jsonCorpusPath,
+                args: args,
+                mandarinFullURL: mandarinFullURL,
+                grammarURL: grammarURL
+            )
+        } else {
+            try runJsonCorpusBenchmark(
+                corpusPath: jsonCorpusPath,
+                args: args,
+                mandarinFullURL: mandarinFullURL,
+                grammarURL: grammarURL
+            )
+        }
+        return
     }
 
     var cases = try loadCases(from: corpusURL)

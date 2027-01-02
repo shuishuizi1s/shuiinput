@@ -65,41 +65,43 @@ public struct HitTestBiasEngine: Sendable {
     ) -> String? {
         guard !rects.isEmpty else { return nil }
 
-        let verticalBonus = biasBonusDistance * 0.5
-        let adjustedY = py - verticalThumbBias
-
-        // 1. Direct containment check with slight 2D expansion for preferred next keys.
-        if !preferredKeyIDs.isEmpty {
-            for rect in rects where preferredKeyIDs.contains(rect.id) {
-                if rect.contains(px: px, py: adjustedY, horizontalPadding: biasBonusDistance, verticalPadding: verticalBonus) {
-                    return rect.id
-                }
-            }
-        }
-
-        // 2. Direct containment on the raw touch point (preserving exact geometric hit targets).
+        // 1. Core interior hit: a deliberate tap inside any key's inset core always stays
+        //    loyal to that physical key and can never be stolen by a preferred neighbor.
         for rect in rects {
-            if rect.contains(px: px, py: py) {
+            let insetX = min(2.0, rect.width * 0.2)
+            let insetY = min(2.0, rect.height * 0.2)
+            if rect.contains(px: px, py: py, horizontalPadding: -insetX, verticalPadding: -insetY) {
                 return rect.id
             }
         }
 
-        // 3. Gap snap: pick nearest key within maxSnapDistance using thumb-compensated Y,
-        // applying a distance bonus to preferred keys and a penalty to guarded function keys.
+        // 2. Outer rim & inter-key gap resolution: compare all keys fairly using
+        //    thumb-compensated distance, gentle preferred bonus, and guarded key penalty.
+        let adjustedY = py - verticalThumbBias
         var bestID: String?
-        var bestScore = maxSnapDistance * maxSnapDistance
+        var bestScore = Double.infinity
+        var bestWasDirectHit = false
 
         for rect in rects {
-            var dist = sqrt(rect.distanceSquaredToEdge(px: px, py: adjustedY))
+            let rawDist = sqrt(rect.distanceSquaredToEdge(px: px, py: adjustedY))
+            let directHit = rect.contains(px: px, py: py)
+            guard directHit || rawDist <= maxSnapDistance else { continue }
+
+            let effectiveDist: Double
             if preferredKeyIDs.contains(rect.id) {
-                dist = max(0, dist - biasBonusDistance)
+                effectiveDist = rawDist - biasBonusDistance
             } else if guardedKeyIDs.contains(rect.id) {
-                dist += guardPenaltyDistance
+                effectiveDist = rawDist + guardPenaltyDistance
+            } else {
+                effectiveDist = rawDist
             }
-            let score = dist * dist
-            if score <= bestScore {
-                bestScore = score
+
+            if effectiveDist < bestScore - 1e-9
+                || (abs(effectiveDist - bestScore) <= 1e-9 && directHit && !bestWasDirectHit)
+            {
+                bestScore = effectiveDist
                 bestID = rect.id
+                bestWasDirectHit = directHit
             }
         }
         return bestID

@@ -1347,6 +1347,9 @@ final class CandidateWindow: NSPanel {
     recentCommittedTail = ""
     lastWasAlphanumeric = false
     spelling = EnglishCorrectionSession()
+    if mode == .wubi86 {
+      Self.engine.warmUpWubiLookupAsync()
+    }
     if Self.prefs.candidateMode == .onDevice || Self.prefs.predictionMode == .onDevice {
       Task(priority: .utility) { await Self.model.warmUp() }
     }
@@ -1689,6 +1692,9 @@ final class CandidateWindow: NSPanel {
     if mode == .english {
       spelling = .init()
       mode = lastChineseMode
+      if mode == .wubi86 {
+        Self.engine.warmUpWubiLookupAsync()
+      }
     } else {
       lastChineseMode = mode
       if prediction {
@@ -1931,6 +1937,9 @@ final class CandidateWindow: NSPanel {
       lastChineseMode = newMode
     }
     mode = newMode
+    if newMode == .wubi86 {
+      Self.engine.warmUpWubiLookupAsync()
+    }
     MacIPC.postPreferencesChanged()
   }
   @objc private func shuiPinyin(_ sender: Any?) { switchMode(.pinyin26) }

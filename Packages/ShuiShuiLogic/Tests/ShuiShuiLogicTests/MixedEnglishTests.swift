@@ -158,10 +158,7 @@ final class MixedEnglishTests: XCTestCase {
 
         var session = T9PinyinSession()
         for ch in "64426" { session.appendDigit(ch) }
-        let ranked = session.rankedCandidates([
-            Candidate(index: 0, text: "你好", comment: "ni hao"),
-            Candidate(index: 1, text: "拟好", comment: "ni hao"),
-        ])
-        XCTAssertEqual(ranked.first?.text, "你好")
+        let (decoded, _) = session.decodeStandaloneCandidates()
+        XCTAssertEqual(decoded.first?.text, "你好")
     }
 }

@@ -127,6 +127,25 @@ public struct SymbolCategory: Equatable, Sendable {
     public let symbols: [String]
 }
 
+public enum QwertySymbolPage: Equatable, Sendable {
+    case numbers
+    case more
+}
+
+public struct QwertySymbolPageSpec: Equatable, Sendable {
+    public let row0: [String]
+    public let row1: [String]
+    public let toggleTitle: String
+    public let row2: [String]
+
+    public init(row0: [String], row1: [String], toggleTitle: String, row2: [String]) {
+        self.row0 = row0
+        self.row1 = row1
+        self.toggleTitle = toggleTitle
+        self.row2 = row2
+    }
+}
+
 public enum LayoutDefinitions {
     public static let numberRow: [String] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
 
@@ -320,4 +339,50 @@ public enum LayoutDefinitions {
             "♪", "♫", "™", "№",
         ]),
     ]
+
+    public static let qwertySymbolSentenceBreakSet: Set<String> = [
+        "，", "。", "？", "！",
+        ",", ".", "?", "!"
+    ]
+
+    public static func shouldAutoReturnFromQwertySymbolPanel(afterInserting text: String) -> Bool {
+        qwertySymbolSentenceBreakSet.contains(text)
+    }
+
+    public static func qwertySymbolPageSpec(page: QwertySymbolPage, isEnglish: Bool) -> QwertySymbolPageSpec {
+        if isEnglish {
+            switch page {
+            case .numbers:
+                return QwertySymbolPageSpec(
+                    row0: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
+                    row1: ["-", "/", ":", ";", "(", ")", "$", "&", "@", "\""],
+                    toggleTitle: "#+=",
+                    row2: [".", ",", "?", "!", "'"]
+                )
+            case .more:
+                return QwertySymbolPageSpec(
+                    row0: ["[", "]", "{", "}", "#", "%", "^", "*", "+", "="],
+                    row1: ["_", "—", "\\", "|", "~", "<", ">", "€", "£", "¥"],
+                    toggleTitle: "123",
+                    row2: ["...", ",", "^_^", "?", "!", "'"]
+                )
+            }
+        }
+        switch page {
+        case .numbers:
+            return QwertySymbolPageSpec(
+                row0: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
+                row1: ["-", "/", "：", "；", "（", "）", "￥", "@", "“", "”"],
+                toggleTitle: "#+=",
+                row2: ["。", "，", "、", "？", "！", "'"]
+            )
+        case .more:
+            return QwertySymbolPageSpec(
+                row0: ["【", "】", "{", "}", "#", "%", "^", "*", "+", "="],
+                row1: ["_", "—", "\\", "|", "~", "«", "»", "$", "&", "·"],
+                toggleTitle: "123",
+                row2: ["…", "，", "^_^", "？", "！", "'"]
+            )
+        }
+    }
 }

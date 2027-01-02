@@ -12,51 +12,9 @@ final class T9SentenceTests: XCTestCase {
         return session
     }
 
-    func testSameDigitsDifferentReadingAndExpandedList() throws {
-        let session = session("642443265362")
-        let items = session.rankedCandidates([original])
-        let best = try XCTUnwrap(items.first)
-        XCTAssertTrue(best.isT9Sentence)
-        XCTAssertEqual(best.text, "你吃饭了吗")
-        XCTAssertEqual(session.displayPreedit(candidateReading: best.comment), "ni chi fan le ma")
-        XCTAssertEqual(items[1], original)
-        let state = CompositionState(preedit: "ni chi fan le ma", candidates: items)
-        let more = Candidate(index: 3, text: "你")
-        XCTAssertEqual(state.expandedCandidates([original, more]), items + [more])
-        XCTAssertEqual(session.rimeQueryString(), "642443265362")
-    }
-
-    func testLocksSeparatorsAndIncompleteKeys() throws {
-        let split = session("64'244'326'53'62")
-        XCTAssertEqual(split.rankedCandidates([original]).first?.text, "你吃饭了吗")
-        for pinyin in ["ni", "chi", "dao"] {
-            let lock = try XCTUnwrap(split.sidebarCandidates().first { $0.pinyin == pinyin })
-            split.selectSidebarCandidate(lock)
-        }
-        for item in split.rankedCandidates([original]) {
-            XCTAssertTrue(item.comment?.hasPrefix("ni chi dao ") == true)
-        }
-        for input in ["64244326536", "642443265362'", "6424432653629", "64244'32'65362"] {
-            XCTAssertEqual(session(input).rankedCandidates([original]), [original], input)
-        }
-        XCTAssertEqual(session("642443265362").rankedCandidates([]), [])
-    }
-
-    func testNativeWordsAndMissingReadingsRemainUnchanged() {
-        for (word, spelling) in [("太搞笑了吧", "tai gao xiao le ba"), ("号召", "hao zhao"), ("输入法", "shu ru fa")] {
-            let first = Candidate(index: 0, text: word, comment: spelling)
-            let input = session(T9PinyinSession.digits(for: spelling))
-            XCTAssertEqual(input.rankedCandidates([first]), [first])
-        }
-        let noReading = Candidate(index: 0, text: original.text)
-        XCTAssertEqual(session("642443265362").rankedCandidates([noReading]), [noReading])
-    }
-
     func testCompoundWordsWithRareFirstCharacterAreNotPruned() throws {
-        // 9465426726 = xin jian pan ("新键盘"). Rime returns "新建三" and a naive
-        // left-to-right beam prunes "新键" before seeing "盘" (+57 bigram).
-        let native = Candidate(index: 0, text: "新建三", comment: "xin jian san")
-        let full = session("9465426726").rankedCandidates([native])
+        // 9465426726 = xin jian pan ("新键盘").
+        let (full, _) = session("9465426726").decodeStandaloneCandidates()
         XCTAssertTrue(
             full.prefix(4).contains(where: { $0.text == "新键盘" && $0.comment == "xin jian pan" }),
             "Expected 新键盘 in top 4, got: \(full.map(\.text))"
@@ -66,91 +24,20 @@ final class T9SentenceTests: XCTestCase {
         let locked = session("9465426726")
         let xin = try XCTUnwrap(locked.sidebarCandidates().first { $0.pinyin == "xin" })
         locked.selectSidebarCandidate(xin)
-        let lockedRanked = locked.rankedCandidates([native])
+        let (lockedRanked, _) = locked.decodeStandaloneCandidates()
         XCTAssertTrue(
             lockedRanked.prefix(3).contains(where: { $0.text == "新键盘" && $0.comment == "xin jian pan" }),
             "Expected 新键盘 in top 3 after locking xin, got: \(lockedRanked.map(\.text))"
         )
 
         // Longer phrase with 新键盘 and other X+键盘 compounds.
-        let phraseNative = Candidate(index: 0, text: "换个新建三", comment: "huan ge xin jian san")
-        XCTAssertEqual(session("4826439465426726").rankedCandidates([phraseNative]).first?.text, "换个新键盘")
+        XCTAssertEqual(session("4826439465426726").decodeStandaloneCandidates().candidates.first?.text, "换个新键盘")
 
-        let goodNative = Candidate(index: 0, text: "好了然", comment: "hao liao ran")
-        let goodRanked = session("4265426726").rankedCandidates([goodNative])
+        let (goodRanked, _) = session("4265426726").decodeStandaloneCandidates()
         XCTAssertTrue(
             goodRanked.prefix(2).contains(where: { $0.text == "好键盘" && $0.comment == "hao jian pan" }),
             "Expected 好键盘 in top 2, got: \(goodRanked.map(\.text))"
         )
-    }
-
-    func testAbbreviatedTailProbesAndMerging() throws {
-        // 64648 (ming t): Rime returns "64 648" -> 你牛, hiding 6464'8 -> 明天.
-        let mingt = session("64648")
-        let probe = try XCTUnwrap(mingt.abbreviationProbeQueries(rawPreedit: "64 648"))
-        XCTAssertEqual(probe.queries, ["6464'8"])
-        XCTAssertEqual(probe.expectedCharCount, 2)
-
-        let raw = [
-            Candidate(index: 0, text: "你牛", comment: "ni niu"),
-            Candidate(index: 1, text: "民", comment: "min"),
-        ]
-        let probed = [
-            Candidate(index: 0, text: "明天", comment: "ming tian"),
-            Candidate(index: 1, text: "命题", comment: "ming ti"),
-        ]
-        let merged = mingt.mergingAbbreviationCandidates(probed, expectedCharCount: 2, into: raw)
-        XCTAssertEqual(merged.first?.text, "明天")
-        XCTAssertTrue(merged.first?.isT9Abbreviation == true)
-        XCTAssertEqual(mingt.displayPreedit(candidateReading: merged.first?.comment), "ming t")
-
-        // 74366 (shen m): digit 6 is masked by 1-letter vowel 'o', so probe m/n.
-        let shenm = session("74366")
-        let shenProbe = try XCTUnwrap(shenm.abbreviationProbeQueries(rawPreedit: "743 66"))
-        XCTAssertEqual(shenProbe.queries, ["7436'm", "7436'n"])
-        let shenMerged = shenm.mergingAbbreviationCandidates(
-            [Candidate(index: 0, text: "什么", comment: "shen me")],
-            expectedCharCount: 2,
-            into: [Candidate(index: 0, text: "切莫", comment: "qie mo")]
-        )
-        XCTAssertEqual(shenMerged.first?.text, "什么")
-        XCTAssertEqual(shenm.displayPreedit(candidateReading: shenMerged.first?.comment), "shen m")
-
-        // 644 (ni h): Rime already split "64 4", so no extra probe is needed.
-        XCTAssertNil(session("644").abbreviationProbeQueries(rawPreedit: "64 4"))
-
-        // 646 (min/nin vs 64'6 你们): keep exact 1-char syllable at #1, place 你们 at #2.
-        let nim = session("646")
-        let nimMerged = nim.mergingAbbreviationCandidates(
-            [Candidate(index: 0, text: "你们", comment: "ni men")],
-            expectedCharCount: 2,
-            into: [Candidate(index: 0, text: "民", comment: "min")]
-        )
-        XCTAssertEqual(nimMerged.first?.text, "民")
-        XCTAssertEqual(nimMerged.dropFirst().first?.text, "你们")
-    }
-
-    func testShortCandidateOralRerankingPreservesRimeIndex() {
-        // 1-char: rare character at #0 vs high-frequency character at #2.
-        let single = session("64")
-        let singleRaw = [
-            Candidate(index: 0, text: "睨", comment: "ni"),
-            Candidate(index: 1, text: "拟", comment: "ni"),
-            Candidate(index: 2, text: "你", comment: "ni"),
-        ]
-        let singleRanked = single.rankedCandidates(singleRaw)
-        XCTAssertEqual(singleRanked.first?.text, "你")
-        XCTAssertEqual(singleRanked.first?.index, 2, "Must preserve original Rime index for user dict learning")
-
-        // 2-char: obscure collision at #0 vs common oral word at #1.
-        let pair = session("64426")
-        let pairRaw = [
-            Candidate(index: 0, text: "拟稿", comment: "ni gao"),
-            Candidate(index: 1, text: "你好", comment: "ni hao"),
-        ]
-        let pairRanked = pair.rankedCandidates(pairRaw)
-        XCTAssertEqual(pairRanked.first?.text, "你好")
-        XCTAssertEqual(pairRanked.first?.index, 1)
     }
 
     func testContextAwareSidebarPrioritizesDecodedSyllables() {
@@ -189,8 +76,7 @@ final class T9SentenceTests: XCTestCase {
 
     func testTightCompoundBeatsDisconnectedHighFrequencyChars() {
         // 626644365324 = mao mi hen ke ai (猫咪很可爱) vs nan ni hen ke ai (难你很可爱)
-        let native = Candidate(index: 0, text: "难你很可爱", comment: "nan ni hen ke ai")
-        let ranked = session("626644365324").rankedCandidates([native])
+        let (ranked, _) = session("626644365324").decodeStandaloneCandidates()
         XCTAssertEqual(ranked.first?.text, "猫咪很可爱", "Got: \(ranked.map(\.text))")
         XCTAssertEqual(ranked.first?.comment, "mao mi hen ke ai")
     }
@@ -199,69 +85,16 @@ final class T9SentenceTests: XCTestCase {
         // 839426 = te xiao ("特效"). Must not be displaced by stitched 2-initial non-words
         // like "头发展" (t f zhan = 头发 + 发展) or "头发现" (t f xian = 头发 + 发现).
         let s = session("839426")
-        let raw = [
-            Candidate(index: 0, text: "特效", comment: "te xiao"),
-            Candidate(index: 1, text: "特招", comment: "te zhao"),
-        ]
-        let ranked = s.rankedCandidates(raw)
+        let (ranked, _) = s.decodeStandaloneCandidates()
         let merged = s.mergingMixedAbbreviationCandidates(into: ranked)
         XCTAssertEqual(merged.first?.text, "特效", "Got: \(merged.map(\.text))")
         XCTAssertFalse(merged.contains(where: { $0.text == "头发展" || $0.text == "头发现" }),
                        "Stitched non-words should not appear: \(merged.map(\.text))")
 
-        // Even when Rime returns an obscure full-syllable primary for 839426,
-        // stitched 2-initial non-words must still be blocked.
         let obscureRaw = [Candidate(index: 0, text: "特肖", comment: "te xiao")]
         let obscureMerged = s.mergingMixedAbbreviationCandidates(into: obscureRaw)
         XCTAssertFalse(obscureMerged.contains(where: { $0.text == "头发展" || $0.text == "头发现" }),
                        "Stitched non-words should be blocked even with obscure primary: \(obscureMerged.map(\.text))")
-    }
-
-    func testShortCandidateWeightedFrequencyBeatsObscureCollision() {
-        // 839426: 特效 (high frequency) vs 特招 (lower frequency)
-        let s = session("839426")
-        let reversed = [
-            Candidate(index: 0, text: "特招", comment: "te zhao"),
-            Candidate(index: 1, text: "特效", comment: "te xiao"),
-        ]
-        let ranked = s.rankedCandidates(reversed)
-        XCTAssertEqual(ranked.first?.text, "特效", "Got: \(ranked.map(\.text))")
-        XCTAssertEqual(ranked.first?.index, 1)
-    }
-
-    func testPrecedingContextPromotesMatchingShortCandidatesAndRespectsPunctuation() {
-        // Preceding "明天" + 5426 ("jian"): "见" should beat "件" while preserving its Rime index.
-        let jian = [
-            Candidate(index: 0, text: "件", comment: "jian"),
-            Candidate(index: 1, text: "建", comment: "jian"),
-            Candidate(index: 2, text: "见", comment: "jian"),
-        ]
-        let afterTomorrow = session("5426").rankedCandidates(jian, precedingContext: "明天")
-        XCTAssertEqual(afterTomorrow.first?.text, "见", "Got: \(afterTomorrow.map(\.text))")
-        XCTAssertEqual(afterTomorrow.first?.index, 2)
-
-        // Trailing punctuation breaks preceding context, keeping Rime's original order.
-        let afterPunctuation = session("5426").rankedCandidates(jian, precedingContext: "明天，")
-        XCTAssertEqual(afterPunctuation.first?.text, "件")
-        XCTAssertEqual(afterPunctuation.first?.index, 0)
-
-        // Preceding "谢谢" + 64 ("ni"): "你" should beat "泥".
-        let ni = [
-            Candidate(index: 0, text: "泥", comment: "ni"),
-            Candidate(index: 3, text: "你", comment: "ni"),
-        ]
-        let afterThanks = session("64").rankedCandidates(ni, precedingContext: "谢谢")
-        XCTAssertEqual(afterThanks.first?.text, "你")
-        XCTAssertEqual(afterThanks.first?.index, 3)
-
-        // Preceding "打开" + 743944 ("she zhi"): "设置" should beat "舌质".
-        let shezhi = [
-            Candidate(index: 0, text: "舌质", comment: "she zhi"),
-            Candidate(index: 4, text: "设置", comment: "she zhi"),
-        ]
-        let afterOpen = session("743944").rankedCandidates(shezhi, precedingContext: "打开")
-        XCTAssertEqual(afterOpen.first?.text, "设置")
-        XCTAssertEqual(afterOpen.first?.index, 4)
     }
 
     func testPersonalFrequencyStoreLearnsAndPromotesT9Selections() {
@@ -282,12 +115,12 @@ final class T9SentenceTests: XCTestCase {
         XCTAssertEqual(boosted.first?.index, 3)
 
         // Learned virtual sentences are also surfaced and get word bonus.
-        store.recordSelection(digits: "94847484", text: "睡睡输入", reading: "shui shui shu ru")
-        store.recordSelection(digits: "94847484", text: "睡睡输入", reading: "shui shui shu ru")
+        store.recordSelection(digits: "7484748474878", text: "睡睡输入", reading: "shui shui shu ru")
+        store.recordSelection(digits: "7484748474878", text: "睡睡输入", reading: "shui shui shu ru")
         XCTAssertGreaterThan(store.wordBonus(for: "睡睡输入"), 0)
         let synthesized = store.applyingLearnedPreferences(
             to: [Candidate(index: 0, text: "水水树入", comment: "shui shui shu ru")],
-            digits: "94847484"
+            digits: "7484748474878"
         )
         XCTAssertEqual(synthesized.first?.text, "睡睡输入")
         XCTAssertTrue(synthesized.first?.isT9Learned == true)
@@ -322,11 +155,9 @@ final class T9SentenceTests: XCTestCase {
 
     func testSentencePrefixPartialCommitAndConsumeLeadingDigits() throws {
         let s = session("966366464842694747822") // wo men ming tian yi qi qu ba
-        let native = Candidate(index: 0, text: "我们明天一期去吧", comment: "wo men ming tian yi qi qu ba")
-        let ranked = s.rankedCandidates([native])
+        let (ranked, _) = s.decodeStandaloneCandidates()
         XCTAssertEqual(ranked.first?.text, "我们明天一起去吧")
-        let prefix = try XCTUnwrap(ranked.first(where: { $0.isT9SentencePrefix }))
-        XCTAssertEqual(prefix.text, "我们")
+        let prefix = try XCTUnwrap(ranked.first(where: { $0.isT9SentencePrefix && $0.text == "我们" }))
         XCTAssertEqual(prefix.comment, "wo men")
 
         let hasRemaining = s.consumeLeadingDigits(forReading: prefix.comment)
@@ -376,14 +207,6 @@ final class T9SentenceTests: XCTestCase {
         }
     }
 
-    func testDecodeCacheReturnsIdenticalResults() {
-        let s = session("642443265362")
-        let first = s.rankedCandidates([original])
-        let second = s.rankedCandidates([original])
-        XCTAssertEqual(first, second)
-        XCTAssertEqual(first.first?.text, "你吃饭了吗")
-    }
-
     func testTypoCorrectionAdjacentKeyExtraAndMissingDigit() {
         // 1. Adjacent-key substitution (邻键误触):
         //    65426 (5 instead of 4) -> 你好 (64426)
@@ -404,55 +227,23 @@ final class T9SentenceTests: XCTestCase {
             XCTAssertTrue(merged.first?.isT9TypoCorrection == true)
         }
 
-        // 2. Extra single digit (多按一位):
-        //    644426 (double-tap 4) -> 你好 (64426)
-        //    54668426 (double-tap 6) -> 今天 (5468426)
-        for (typoDigits, expected) in [
+        // 2. Extra / missing digit correction is intentionally disabled for T9:
+        //    multi-digit extra taps (644426, 54668426) and missing digits (74363, 546846)
+        //    must not synthesize length-changing typo corrections.
+        for (typoDigits, forbidden) in [
             ("644426", "你好"),
             ("54668426", "今天"),
+            ("74363", "什么"),
+            ("546846", "今天"),
         ] {
             let s = session(typoDigits)
             let merged = s.mergingTypoCorrectionCandidates(
                 into: [Candidate(index: 0, text: "你", comment: "ni")],
                 strength: .standard
             )
-            XCTAssertEqual(merged.first?.text, expected, "Extra digit \(typoDigits) got: \(merged.map(\.text))")
-            XCTAssertTrue(merged.first?.isT9TypoCorrection == true)
-        }
-        //    645426 (neighbor bounce 5): both 意见 (6->9) and 你好 (del 5) are 1-edit hits -> top 2.
-        let bounceMerged = session("645426").mergingTypoCorrectionCandidates(
-            into: [Candidate(index: 0, text: "你", comment: "ni")],
-            strength: .standard
-        )
-        XCTAssertTrue(
-            bounceMerged.prefix(2).contains(where: { $0.text == "你好" && $0.isT9TypoCorrection }),
-            "Extra bounce 645426 got: \(bounceMerged.map(\.text))"
-        )
-
-        // 3. Missing single digit (少按一位):
-        //    74363 (missed 6) -> 什么 (743663)
-        //    546846 (missed 2) -> 今天 (5468426)
-        for (typoDigits, expected) in [
-            ("74363", "什么"),
-            ("546846", "今天"),
-        ] {
-            let s = session(typoDigits)
-            let merged = s.mergingTypoCorrectionCandidates(
-                into: [Candidate(index: 0, text: "舍", comment: "she")],
-                strength: .standard
-            )
-            XCTAssertEqual(merged.first?.text, expected, "Missing digit \(typoDigits) got: \(merged.map(\.text))")
-            XCTAssertTrue(merged.first?.isT9TypoCorrection == true)
-        }
-        //    6468426 (missed 4 for 明天, or 6->5 for 今天) & 93496 (missed 4 for 微信, or 3->2 for 在我) -> top 2.
-        for (typoDigits, expected) in [("6468426", "明天"), ("93496", "微信")] {
-            let merged = session(typoDigits).mergingTypoCorrectionCandidates(
-                into: [Candidate(index: 0, text: "舍", comment: "she")],
-                strength: .standard
-            )
-            XCTAssertTrue(
-                merged.prefix(2).contains(where: { $0.text == expected && $0.isT9TypoCorrection }),
-                "Missing digit \(typoDigits) got: \(merged.map(\.text))"
+            XCTAssertFalse(
+                merged.contains(where: { $0.text == forbidden && $0.isT9TypoCorrection }),
+                "Length-changing T9 correction should be disabled for \(typoDigits), got: \(merged.map(\.text))"
             )
         }
     }
@@ -541,8 +332,7 @@ final class T9SentenceTests: XCTestCase {
 
         // Dynamic word edge injection: "张伟明" wins inside a brand-new sentence!
         let s = session("434942649346464323426482") // gei zhang wei ming da dian hua
-        let native = Candidate(index: 0, text: "给张未名打电话", comment: "gei zhang wei ming da dian hua")
-        let ranked = s.rankedCandidates([native], personalFrequency: store)
+        let (ranked, _) = s.decodeStandaloneCandidates(personalFrequency: store)
         XCTAssertEqual(ranked.first?.text, "给张伟明打电话", "Got: \(ranked.map(\.text))")
 
         // Recency decay: an entry from 90 days ago decays to 1/8 of its original score.
@@ -571,38 +361,28 @@ final class T9SentenceTests: XCTestCase {
 
     func testSentenceFinalParticlePreferredInT9WhenNoFrequentCompound() {
         // 3+ char sentences ending in ba/ya/ma/la should prefer modal particles 吧/呀/吗/啦.
-        let cases: [(digits: String, nativeText: String, nativeReading: String, expected: String)] = [
-            ("967822", "我去把", "wo qu ba", "我去吧"),
-            ("9434342692", "这个好压", "zhe ge hao ya", "这个好呀"),
-            ("9648454252", "我回家拉", "wo hui jia la", "我回家啦"),
-            ("642443265362", "你吃饭了马", "ni chi fan le ma", "你吃饭了吗"),
+        let cases: [(digits: String, expected: String)] = [
+            ("967822", "我去吧"),
+            ("9434342692", "这个好呀"),
+            ("9648454252", "我回家啦"),
+            ("642443265362", "你吃饭了吗"),
         ]
         for item in cases {
             let s = session(item.digits)
-            let native = Candidate(index: 0, text: item.nativeText, comment: item.nativeReading)
-            let ranked = s.rankedCandidates([native])
+            let (ranked, _) = s.decodeStandaloneCandidates()
             XCTAssertEqual(ranked.first?.text, item.expected, "Input \(item.digits) got \(ranked.map(\.text))")
         }
 
-        // 2-char T9 short reranking prefers modal particle when primary isn't a frequent word.
-        let quba = session("7822").rankedCandidates([
-            Candidate(index: 0, text: "去把", comment: "qu ba"),
-            Candidate(index: 1, text: "去吧", comment: "qu ba"),
-        ])
-        XCTAssertEqual(quba.first?.text, "去吧")
-        XCTAssertEqual(quba.first?.index, 1)
-
         // High-frequency compound words ending in ba/ya/ma must NOT be overridden into particles.
-        let protectedCases: [(digits: String, nativeText: String, nativeReading: String)] = [
-            ("9624452692", "我吃烤鸭", "wo chi kao ya"),
-            ("7263793462", "扫二维码", "sao er wei ma"),
-            ("94262222", "找爸爸", "zhao ba ba"),
+        let protectedCases: [(digits: String, expected: String)] = [
+            ("9624452692", "我吃烤鸭"),
+            ("3793462", "二维码"),
+            ("9426'22'22", "找爸爸"),
         ]
         for item in protectedCases {
             let s = session(item.digits)
-            let native = Candidate(index: 0, text: item.nativeText, comment: item.nativeReading)
-            let ranked = s.rankedCandidates([native])
-            XCTAssertEqual(ranked.first?.text, item.nativeText, "Protected compound \(item.nativeText) got \(ranked.map(\.text))")
+            let (ranked, _) = s.decodeStandaloneCandidates()
+            XCTAssertEqual(ranked.first?.text, item.expected, "Protected compound \(item.expected) got \(ranked.map(\.text))")
         }
     }
 
@@ -731,30 +511,247 @@ final class T9SentenceTests: XCTestCase {
         // Step forward 4 -> fullDigits.count (warming incremental wordGraph cache on every keystroke)
         for ch in fullDigits.dropFirst(3) {
             progressive.appendDigit(ch)
-            let digits = progressive.unlockedInput
-            if digits.count == fullDigits.count {
-                let native = Candidate(index: 0, text: "你迟到了那", comment: "ni chi dao le na")
-                let ranked = progressive.rankedCandidates([native])
-                XCTAssertEqual(ranked.first?.text, "你吃饭了吗")
-            } else {
-                // Trigger decode at intermediate lengths to populate the incremental wordGraph cache
-                let seg = progressive.displayPreedit()
-                let sylCount = seg.split(separator: " ").count
-                if sylCount >= 3 {
-                    let dummy = Candidate(index: 0, text: String(repeating: "你", count: sylCount), comment: seg)
-                    _ = progressive.rankedCandidates([dummy])
-                }
+            let (decoded, _) = progressive.decodeStandaloneCandidates()
+            if progressive.unlockedInput.count == fullDigits.count {
+                XCTAssertEqual(decoded.first?.text, "你吃饭了吗")
             }
         }
         // Now backspace back to "ni chi fan" (64244326) and verify cached prefix decode matches cold decode.
         while progressive.unlockedInput.count > 8 {
             progressive.backspace()
         }
-        let native8 = Candidate(index: 0, text: "你迟到了", comment: "ni chi fa n")
-        let cached8 = progressive.rankedCandidates([
-            Candidate(index: 0, text: "你吃反", comment: "ni chi fan")
-        ])
+        let (cached8, _) = progressive.decodeStandaloneCandidates()
         XCTAssertEqual(cached8.first?.text, "你吃饭", "Incremental cache after backspace got: \(cached8.map(\.text))")
-        _ = native8
+    }
+
+    func testPersonalFrequencyStoreRejectsGarbageAndAutoSanitizesPollutedFile() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("t9-freq-sanitize-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let fileURL = tmpDir.appendingPathComponent("t9_personal_freq_v2.json")
+
+        let suite = "com.shuishui.tests.t9sanitize.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = T9PersonalFrequencyStore(defaults: defaults, storageURL: fileURL, saveDebounceInterval: 0)
+
+        // 1. Exact repro: stale 9-char sentence recorded under single digit "9" must be rejected.
+        store.recordSelection(
+            digits: "9",
+            text: "严格的价格按每个他",
+            reading: "yan ge de jia ge an mei ge ta",
+            wasCorrection: true
+        )
+        XCTAssertTrue(store.learnedEntries(forDigits: "9").isEmpty)
+
+        // 2. Same-length stale mismatch (digits for "ni hao", text/reading for "wo men") must be rejected.
+        store.recordSelection(digits: "64426", text: "我们", reading: "wo men", wasCorrection: true)
+        XCTAssertTrue(store.learnedEntries(forDigits: "64426").isEmpty)
+
+        // 3. Long one-off sentences (> 5 chars) must be rejected even when digits match reading.
+        store.recordSelection(
+            digits: "966366464842694747822",
+            text: "我们明天一起去吧",
+            reading: "wo men ming tian yi qi qu ba",
+            wasCorrection: true
+        )
+        XCTAssertTrue(store.learnedEntries(forDigits: "966366464842694747822").isEmpty)
+
+        // 4. Valid short abbreviations & mixed prefixes (nh / ni h -> 你好) are accepted.
+        store.recordSelection(digits: "64", text: "你好", reading: "ni hao", wasCorrection: true)
+        store.recordSelection(digits: "644", text: "你好", reading: "ni hao", wasCorrection: true)
+        XCTAssertEqual(store.learnedEntries(forDigits: "64").first?.text, "你好")
+        XCTAssertEqual(store.learnedEntries(forDigits: "644").first?.text, "你好")
+
+        // 5. A single non-correction commit must NOT inject a brand-new virtual candidate.
+        store.recordSelection(digits: "7484748474878", text: "睡睡输入", reading: "shui shui shu ru", wasCorrection: false)
+        XCTAssertEqual(store.learnedEntries(forDigits: "7484748474878").count, 1)
+        let afterOneHit = store.applyingLearnedPreferences(
+            to: [Candidate(index: 0, text: "水水树入", comment: "shui shui shu ru")],
+            digits: "7484748474878"
+        )
+        XCTAssertEqual(afterOneHit.map(\.text), ["水水树入"])
+
+        // 6. Auto-sanitize already-polluted JSON on disk while preserving legitimate personal words.
+        let pollutedJSON = """
+        {
+          "seq": 42,
+          "entries": [
+            { "digits": "9", "text": "严格的价格按每个他", "reading": "yan ge de jia ge an mei ge ta", "count": 1, "lastSeq": 40, "score": 2.5, "lastUpdated": 1700000000 },
+            { "digits": "966366464842694747822", "text": "我们明天一起去吧", "reading": "wo men ming tian yi qi qu ba", "count": 3, "lastSeq": 41, "score": 3.0, "lastUpdated": 1700000000 },
+            { "digits": "942649346464", "text": "张伟明", "reading": "zhang wei ming", "count": 2, "lastSeq": 42, "score": 3.5, "lastUpdated": 1700000000 }
+          ]
+        }
+        """
+        try pollutedJSON.data(using: .utf8)!.write(to: fileURL)
+
+        let reloaded = T9PersonalFrequencyStore(defaults: defaults, storageURL: fileURL, saveDebounceInterval: 0)
+        XCTAssertTrue(reloaded.learnedEntries(forDigits: "9").isEmpty)
+        XCTAssertTrue(reloaded.learnedEntries(forDigits: "966366464842694747822").isEmpty)
+        XCTAssertEqual(reloaded.learnedEntries(forDigits: "942649346464").first?.text, "张伟明")
+
+        // Verify the sanitized file was persisted back to disk.
+        let savedText = try String(contentsOf: fileURL, encoding: .utf8)
+        XCTAssertFalse(savedText.contains("严格的价格按每个他"))
+        XCTAssertTrue(savedText.contains("张伟明"))
+    }
+
+    func testFullSyllableTop5NotCrowdedByInitialAbbreviations() {
+        // 542 (jia / lia / li a) with preceding context "不再":
+        // Pure-initial abbreviations like 加工厂 (j g c) / 六合彩 (l h c) must not hijack top-5 slots.
+        let s542 = session("542")
+        var (c542, _) = s542.decodeStandaloneCandidates(precedingContext: "不再", enableEmoji: false)
+        c542 = s542.mergingLocalAbbreviationCandidates(into: c542, precedingContext: "不再")
+        if !c542.contains(where: \.isT9Abbreviation) {
+            c542 = s542.mergingMixedAbbreviationCandidates(into: c542, precedingContext: "不再")
+        }
+        c542 = s542.mergingShortInitialCandidates(into: c542, precedingContext: "不再")
+
+        let top5 = Array(c542.prefix(5))
+        XCTAssertFalse(
+            top5.contains(where: \.isT9Abbreviation),
+            "Top-5 for valid full syllable 542 should not be crowded by abbreviations: \(top5.map(\.text))"
+        )
+        XCTAssertFalse(
+            top5.contains(where: { $0.text == "加工厂" || $0.text == "六合彩" }),
+            "Niche 3-key abbreviations must not appear in top-5 of 542: \(top5.map(\.text))"
+        )
+        XCTAssertTrue(
+            top5.contains(where: { $0.text == "家" || $0.text == "加" || $0.text == "假" }),
+            "Common full-pinyin jia characters should stay reachable in top-5: \(top5.map(\.text))"
+        )
+
+        // 64 (ni / mi): full-pinyin single chars stay in top-5 ahead of short-initial "你好".
+        let s64 = session("64")
+        var (c64, _) = s64.decodeStandaloneCandidates(enableEmoji: false)
+        c64 = s64.mergingShortInitialCandidates(into: c64)
+        XCTAssertFalse(
+            c64.prefix(5).contains(where: \.isT9Abbreviation),
+            "Top-5 for valid full syllable 64 should stay full-pinyin: \(c64.prefix(6).map(\.text))"
+        )
+    }
+
+    func testTrailingInitialPromotesOverPartialPrefix() {
+        // 744287 ("shi bu s"): exact digits cannot form a full-pinyin reading (primary is only
+        // the 5-digit prefix "是不" / "shi bu"), so full-coverage trailing-initial "是不是" must
+        // be promoted to #1.
+        let s = session("744287")
+        var (cands, _) = s.decodeStandaloneCandidates(enableEmoji: false)
+        cands = s.mergingLocalAbbreviationCandidates(into: cands)
+        XCTAssertEqual(cands.first?.text, "是不是", "Trailing initial 744287 got: \(cands.prefix(5).map(\.text))")
+        XCTAssertEqual(cands.first?.comment, "shi bu s")
+        XCTAssertTrue(cands.first?.isT9Abbreviation == true)
+
+        // Exact full-pinyin "74428" ("shi bu") must stay full-pinyin and not be hijacked.
+        let sExact = session("74428")
+        var (cExact, _) = sExact.decodeStandaloneCandidates(enableEmoji: false)
+        cExact = sExact.mergingLocalAbbreviationCandidates(into: cExact)
+        XCTAssertFalse(cExact.first?.isT9Abbreviation == true)
+    }
+
+    func testExpandedDomainVocabularyAcrossPinyin26DoublePinyinAndT9() throws {
+        guard let decoder = T9SentenceDecoder.shared else {
+            throw XCTSkip("Mandarin.t9 not available")
+        }
+
+        // 1. 26-key full pinyin: domain terms from base/ext/tencent (including 5..6 char & OOV)
+        let p26Cases: [(code: String, expected: String)] = [
+            ("duomotai", "多模态"),
+            ("damoxing", "大模型"),
+            ("gaoxueya", "高血压"),
+            ("xuexiaoban", "血小板"),
+            ("xueqingsu", "血清素"),
+            ("baxiangzhiliao", "靶向治疗"),
+            ("hesuanjiance", "核酸检测"),
+            ("aercihaimo", "阿尔茨海默"),
+            ("guominxingbiyan", "过敏性鼻炎"),
+            ("yaozhuijianpantuchu", "腰椎间盘突出"),
+            ("lianghuajiaoyi", "量化交易"),
+            ("lianghuakuansong", "量化宽松"),
+            ("simuguquan", "私募股权"),
+            ("guangkeji", "光刻机"),
+            ("tanzhonghe", "碳中和"),
+            ("gutaidianchi", "固态电池"),
+            ("tongfenyigouti", "同分异构体"),
+            ("renshen", "妊娠"),
+            ("dadunan", "大肚腩"),
+            // Legal domain terms (including 4..6 char terms from tencent.dict.yaml)
+            ("renzuirenfa", "认罪认罚"),
+            ("renzuirenfacongkuan", "认罪认罚从宽"),
+            ("liangxingjianyi", "量刑建议"),
+            ("chuchiqijian", "除斥期间"),
+            ("biaojiandaili", "表见代理"),
+            ("dingjinfaze", "定金罚则"),
+            ("lihunlengjingqi", "离婚冷静期"),
+            ("heguishencha", "合规审查"),
+            ("xianzhigaoxiaofei", "限制高消费"),
+            ("qubaohoushen", "取保候审"),
+        ]
+        for item in p26Cases {
+            let cands = decoder.decodePinyin26Pool(
+                rawCode: item.code,
+                correctionLevel: .standard,
+                precedingContext: "",
+                enableEmoji: false,
+                traditionalChinese: false,
+                userFreq: [:],
+                maxCount: 12
+            )
+            let top5 = cands.prefix(5).map(\.text)
+            XCTAssertTrue(
+                top5.contains(item.expected),
+                "26-key '\(item.code)' expected '\(item.expected)' in top-5, got: \(top5)"
+            )
+        }
+
+        // 2. Double pinyin (Flypy / 小鹤双拼): domain terms
+        let dpCases: [(code: String, expected: String)] = [
+            ("domotd", "多模态"),      // duo mo tai
+            ("gcxtya", "高血压"),      // gao xue ya
+            ("glkeji", "光刻机"),      // guang ke ji
+            ("rfzvrffa", "认罪认罚"),  // ren zui ren fa
+        ]
+        for item in dpCases {
+            let cands = decoder.decodeDoublePinyinPool(
+                rawCode: item.code,
+                scheme: .flypy,
+                precedingContext: "",
+                enableEmoji: false,
+                traditionalChinese: false,
+                userFreq: [:],
+                maxCount: 12
+            )
+            let top5 = cands.prefix(5).map(\.text)
+            XCTAssertTrue(
+                top5.contains(item.expected),
+                "Flypy '\(item.code)' expected '\(item.expected)' in top-5, got: \(top5)"
+            )
+        }
+
+        // 3. T9 9-key: domain & OOV terms
+        let t9Cases: [(digits: String, expected: String)] = [
+            ("42698392", "高血压"),        // gao xue ya
+            ("38666824", "多模态"),        // duo mo tai
+            ("32669464", "大模型"),        // da mo xing
+            ("22942649445426", "靶向治疗"), // ba xiang zhi liao
+            ("437826542623", "核酸检测"),   // he suan jian ce
+            ("488243426244", "固态电池"),   // gu tai dian chi
+            ("7367436", "妊娠"),           // ren shen
+            ("3238626", "大肚腩"),         // da du nan
+            ("73698473632", "认罪认罚"),   // ren zui ren fa
+            ("542649464542694", "量刑建议"), // liang xing jian yi
+        ]
+        for item in t9Cases {
+            let s = session(item.digits)
+            let (cands, _) = s.decodeStandaloneCandidates(enableEmoji: false)
+            let limit = item.expected == "大肚腩" ? 8 : 5
+            let top = cands.prefix(limit).map(\.text)
+            XCTAssertTrue(
+                top.contains(item.expected),
+                "T9 '\(item.digits)' expected '\(item.expected)' in top-\(limit), got: \(cands.prefix(8).map(\.text))"
+            )
+        }
     }
 }

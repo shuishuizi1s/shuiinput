@@ -14,6 +14,14 @@ public enum KeyFeedbackKind: Sendable {
         case .modifier: return 1156
         }
     }
+
+    var soundRole: KeySoundRole {
+        switch self {
+        case .character: return .character
+        case .delete: return .delete
+        case .modifier: return .modifier
+        }
+    }
 }
 
 /// Zero-latency haptic & system key-click controller for keyboard extensions.
@@ -27,6 +35,9 @@ public final class HapticController {
     private var rigidImpact: UIImpactFeedbackGenerator
     private var selectionFeedback: UISelectionFeedbackGenerator
     private let audioKeepAlive = BluetoothAudioKeepAlive()
+    private let soundEngine = KeySoundEngine()
+    public var soundStyle: KeySoundStyle = PreferencesStore.defaultKeySoundStyle
+    public var soundEQ: KeySoundEQSettings = PreferencesStore.defaultKeySoundStyle.defaultEQ
     private var lastImpactTime: CFTimeInterval = 0
     private var lastRepeatTime: CFTimeInterval = 0
     private var lastPrepareTime: CFTimeInterval = 0
@@ -77,13 +88,26 @@ public final class HapticController {
     public func keyboardWillAppear(
         hapticsEnabled: Bool,
         soundEnabled: Bool,
+        soundStyle: KeySoundStyle = PreferencesStore.defaultKeySoundStyle,
+        soundEQ: KeySoundEQSettings = PreferencesStore.defaultKeySoundStyle.defaultEQ,
         hasFullAccess: Bool
     ) {
+        self.soundStyle = soundStyle
+        self.soundEQ = soundEQ
         if hapticsEnabled {
             prepare()
         }
-        audioKeepAlive.keyboardWillAppear(
+        soundEngine.keyboardWillAppear(
             soundEnabled: soundEnabled,
+            hasFullAccess: hasFullAccess,
+            style: soundStyle,
+            eq: soundEQ
+        )
+        // KeySoundEngine already owns the AVAudioSession stream (including Bluetooth idle
+        // retention) when Full Access + key sounds are enabled; avoid spinning a second
+        // concurrent AVAudioEngine via BluetoothAudioKeepAlive.
+        audioKeepAlive.keyboardWillAppear(
+            soundEnabled: false,
             hasFullAccess: hasFullAccess
         )
     }
@@ -91,29 +115,58 @@ public final class HapticController {
     public func keyboardDidAppear(
         hapticsEnabled: Bool,
         soundEnabled: Bool,
+        soundStyle: KeySoundStyle = PreferencesStore.defaultKeySoundStyle,
+        soundEQ: KeySoundEQSettings = PreferencesStore.defaultKeySoundStyle.defaultEQ,
         hasFullAccess: Bool
     ) {
+        self.soundStyle = soundStyle
+        self.soundEQ = soundEQ
         if hapticsEnabled {
             prepare()
         }
-        audioKeepAlive.updateConfig(
+        soundEngine.updateConfig(
             soundEnabled: soundEnabled,
+            hasFullAccess: hasFullAccess,
+            style: soundStyle,
+            eq: soundEQ
+        )
+        audioKeepAlive.updateConfig(
+            soundEnabled: false,
             hasFullAccess: hasFullAccess
         )
     }
 
-    public func refreshAudioKeepAlive(soundEnabled: Bool, hasFullAccess: Bool) {
-        audioKeepAlive.updateConfig(
+    public func refreshAudioKeepAlive(
+        soundEnabled: Bool,
+        soundStyle: KeySoundStyle? = nil,
+        soundEQ: KeySoundEQSettings? = nil,
+        hasFullAccess: Bool
+    ) {
+        if let soundStyle {
+            self.soundStyle = soundStyle
+        }
+        if let soundEQ {
+            self.soundEQ = soundEQ
+        }
+        soundEngine.updateConfig(
             soundEnabled: soundEnabled,
+            hasFullAccess: hasFullAccess,
+            style: self.soundStyle,
+            eq: self.soundEQ
+        )
+        audioKeepAlive.updateConfig(
+            soundEnabled: false,
             hasFullAccess: hasFullAccess
         )
     }
 
     public func keyboardWillDisappear() {
+        soundEngine.keyboardWillDisappear()
         audioKeepAlive.keyboardWillDisappear()
     }
 
     public func keyboardDidReceiveMemoryWarning() {
+        soundEngine.handleMemoryWarning()
         audioKeepAlive.handleMemoryWarning()
     }
 
@@ -129,7 +182,6 @@ public final class HapticController {
             triggerImpact(strength: hapticStrength, kind: kind)
         }
         if soundEnabled {
-            audioKeepAlive.recordKeyActivity()
             triggerSound(volume: soundVolume, kind: kind, hasFullAccess: hasFullAccess)
         }
     }
@@ -169,10 +221,19 @@ public final class HapticController {
     public func triggerSound(
         volume: Double,
         kind: KeyFeedbackKind = .character,
+        style: KeySoundStyle? = nil,
+        eq: KeySoundEQSettings? = nil,
         hasFullAccess: Bool = true
     ) {
+        guard volume > 0.001 else { return }
         if hasFullAccess {
-            AudioServicesPlaySystemSound(kind.systemSoundID)
+            soundEngine.play(
+                style: style ?? soundStyle,
+                eq: eq ?? soundEQ,
+                volume: volume,
+                role: kind.soundRole,
+                fallbackSystemSoundID: kind.systemSoundID
+            )
         } else {
             UIDevice.current.playInputClick()
         }

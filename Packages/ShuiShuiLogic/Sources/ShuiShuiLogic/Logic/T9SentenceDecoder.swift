@@ -11,7 +11,7 @@ public struct T9DecoderTuning: Equatable, Sendable {
     public var marginStrong2: Int = 28
     public var marginPhrase: Int = 34
     public var lengthSlackPerChar: Int = 3
-    public var initialPenalty: Int = -18
+    public var initialPenalty: Int = -22
 
     public init() {}
 
@@ -44,16 +44,14 @@ public extension Candidate {
     internal static let standaloneFullBase = -10_000
     internal static let standalonePrefixBase = -20_000
 
-    var isT9Sentence: Bool { (Self.sentenceIndex - 3 ... Self.sentenceIndex).contains(index) }
-    var isT9Abbreviation: Bool { (Self.abbreviationIndex - 5 ... Self.abbreviationIndex).contains(index) }
-    var isT9SentencePrefix: Bool {
-        (Self.sentencePrefixIndex - 2 ... Self.sentencePrefixIndex).contains(index)
-            || (-39_999 ... Self.standalonePrefixBase).contains(index)
-    }
-    var isT9StandaloneFull: Bool { (-19_999 ... Self.standaloneFullBase).contains(index) }
-    var isT9EmojiCandidate: Bool { (-9099 ... Self.emojiCandidateBase).contains(index) }
-    var isT9TypoCorrection: Bool { (Self.typoCorrectionIndex - 2 ... Self.typoCorrectionIndex).contains(index) }
-    var isSentenceFinalParticle: Bool { index == Self.sentenceFinalParticleIndex }
+    var isT9Sentence: Bool { source == .t9Sentence }
+    var isT9Abbreviation: Bool { source == .t9Abbreviation }
+    var isT9SentencePrefix: Bool { source == .t9SentencePrefix }
+    var isT9StandaloneFull: Bool { source == .t9StandaloneFull }
+    var isT9FullSentence: Bool { source == .t9Sentence || source == .t9StandaloneFull }
+    var isT9EmojiCandidate: Bool { source == .t9Emoji }
+    var isT9TypoCorrection: Bool { source == .t9TypoCorrection }
+    var isSentenceFinalParticle: Bool { source == .sentenceFinalParticle }
 }
 
 public extension CompositionState {
@@ -77,52 +75,6 @@ public extension T9PinyinSession {
         T9SentenceDecoder.releaseMemory()
     }
 
-    func rankedCandidates(
-        _ candidates: [Candidate],
-        precedingContext: String = "",
-        personalFrequency: T9PersonalFrequencyStore? = nil,
-        personalPredictions: PersonalPredictionStore? = nil,
-        personalFreqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
-        personalPredSnapshot: PersonalPredictionStore.DecodeSnapshot? = nil,
-        isCancelled: () -> Bool = { false },
-        onFullPaths: (([Candidate]) -> Void)? = nil
-    ) -> [Candidate] {
-        guard !isCancelled(),
-              let first = candidates.first, let hint = first.comment,
-              unlockedInput.last != "'",
-              lockedSegments.count <= 24, unlockedInput.utf8.count <= 64,
-              let model = T9SentenceDecoder.shared else { return candidates }
-        let chunks = unlockedInput.split(separator: "'")
-        guard matchingReading(hint, for: chunks) != nil else { return candidates }
-        let freqSnap = personalFreqSnapshot ?? personalFrequency?.makeDecodeSnapshot()
-        let predSnap = personalPredSnapshot ?? personalPredictions?.makeDecodeSnapshot()
-        let context = model.context(from: precedingContext)
-        if (1...2).contains(first.text.count) {
-            guard candidates.count > 1 else { return candidates }
-            return model.rankShort(
-                candidates,
-                context: context,
-                precedingText: precedingContext,
-                freqSnapshot: freqSnap,
-                predSnapshot: predSnap,
-                matching: { reading in
-                    matchingReading(reading, for: chunks) != nil
-                }
-            )
-        }
-        guard (3...24).contains(first.text.count) else { return candidates }
-        return model.rank(
-            candidates,
-            locks: lockedSegments,
-            digits: unlockedInput,
-            context: context,
-            freqSnapshot: freqSnap,
-            predSnapshot: predSnap,
-            isCancelled: isCancelled,
-            onFullPaths: onFullPaths
-        )
-    }
-
     /// Decodes mixed full-pinyin + single-digit initial sequences (e.g. `965468` = `wo jin t` -> `我今天`,
     /// `649244266` = `ni zai gan m` -> `你在干嘛`) using a unified DAG with both full-syllable edges,
     /// word-lattice hyperedges, and penalized single-digit initial edges.
@@ -133,28 +85,41 @@ public extension T9PinyinSession {
         personalPredictions: PersonalPredictionStore? = nil,
         personalFreqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
         personalPredSnapshot: PersonalPredictionStore.DecodeSnapshot? = nil,
+        decodingProfile: DecodingProfile = .daily,
+        trailingInitialOnly: Bool = false,
         isCancelled: () -> Bool = { false }
     ) -> [Candidate] {
         guard !isCancelled(),
               !candidates.isEmpty,
               unlockedInput.last != "'",
-              lockedSegments.count <= 12,
-              (4...16).contains(unlockedInput.utf8.count),
+              lockedSegments.count <= 20,
+              (3...76).contains(unlockedInput.utf8.count),
               candidates.first?.isT9Abbreviation != true,
               let model = T9SentenceDecoder.shared else { return candidates }
         let chunks = unlockedInput.split(separator: "'")
+        // If the unlocked input is itself a valid full Mandarin syllable (e.g. `542` = jia/lia,
+        // `5426` = jian/lian), never run mixed-initial decoding on top of it.
+        if lockedSegments.isEmpty, chunks.count == 1, model.hasExactFullSyllable(for: unlockedInput) {
+            return candidates
+        }
         let context = model.context(from: precedingContext)
-        // If the primary candidate is already a valid full-syllable reading that is either
-        // a known dictionary word or has a solid LM score, never let mixed initials override it.
+        // If the primary candidate is already a valid full-syllable reading, protect full-pinyin
+        // users from mixed-initial hijacking unless the primary is genuinely fragmented gibberish.
         var hasValidFullPrimary = false
         if let first = candidates.first, let hint = first.comment,
            matchingReading(hint, for: chunks) != nil {
             hasValidFullPrimary = true
-            if model.phraseTier(first.text) >= 3 {
+            if first.text.count == 1 || model.phraseTier(first.text) >= 1 {
                 return candidates
             }
-            if let score = model.phraseScore(first.text, context: context), score >= -30 * first.text.count {
-                return candidates
+            if let score = model.phraseScore(first.text, context: context) {
+                if score >= -38 * first.text.count {
+                    return candidates
+                }
+                if first.text.count >= 4, score >= -48 * first.text.count,
+                   model.wordCoverageRatio(of: first.text) >= 0.40 {
+                    return candidates
+                }
             }
         }
         let freqSnap = personalFreqSnapshot ?? personalFrequency?.makeDecodeSnapshot()
@@ -167,77 +132,10 @@ public extension T9PinyinSession {
             hasValidFullPrimary: hasValidFullPrimary,
             freqSnapshot: freqSnap,
             predSnapshot: predSnap,
+            decodingProfile: decodingProfile,
+            trailingInitialOnly: trailingInitialOnly,
             isCancelled: isCancelled
         )
-    }
-
-    /// Merges Rime-probed `full_syllable + initial` abbreviation candidates (e.g. `明天` for `64648`)
-    /// into the primary candidate list using `Mandarin.t9` LM scores so high-frequency words beat
-    /// accidental full-syllable collisions (`你牛`, `妓女`, `我哦`) without displacing exact single-char
-    /// syllables (`民`, `只`, `谈`) from position 0.
-    func mergingAbbreviationCandidates(
-        _ probed: [Candidate],
-        expectedCharCount: Int,
-        into candidates: [Candidate],
-        precedingContext: String = ""
-    ) -> [Candidate] {
-        guard !probed.isEmpty else { return candidates }
-        let existing = Set(candidates.map(\.text))
-        var seen = existing
-        var filtered: [Candidate] = []
-        for item in probed {
-            guard item.text.count == expectedCharCount,
-                  item.text.unicodeScalars.allSatisfy({ $0.properties.isIdeographic }),
-                  seen.insert(item.text).inserted else { continue }
-            filtered.append(item)
-        }
-        guard !filtered.isEmpty else { return candidates }
-
-        let model = T9SentenceDecoder.shared
-        let context = model?.context(from: precedingContext) ?? .sentenceStart
-        let scored: [(candidate: Candidate, score: Int?)] = filtered.map { ($0, model?.phraseScore($0.text, context: context)) }
-        let ordered = scored.sorted { a, b in
-            switch (a.score, b.score) {
-            case let (sa?, sb?): return sa > sb
-            case (_?, nil): return true
-            case (nil, _?): return false
-            case (nil, nil): return false
-            }
-        }
-
-        let primary = candidates.first
-        let primaryIsSameLength = primary?.text.count == expectedCharCount
-        let primaryScore = primaryIsSameLength ? primary.flatMap { model?.phraseScore($0.text, context: context) } : nil
-        let primaryIsFrequentWord = primary.map { (model?.phraseTier($0.text) ?? 0) >= 7 } ?? false
-
-        var result = candidates
-        var added = 0
-        for entry in ordered {
-            guard added < 3 else { break }
-            if let score = entry.score {
-                if let pScore = primaryScore, score < pScore - 16 { continue }
-                if primaryScore == nil, score < -105 { continue }
-            } else if added > 0 {
-                continue
-            }
-            let promoteMargin = primaryIsFrequentWord ? 28 : 16
-            let promote: Bool
-            if added == 0, primaryIsSameLength,
-               let score = entry.score, let pScore = primaryScore {
-                promote = score >= pScore + promoteMargin
-            } else {
-                promote = false
-            }
-            let synth = Candidate(
-                index: Candidate.abbreviationIndex - added,
-                text: entry.candidate.text,
-                comment: entry.candidate.comment
-            )
-            let insertAt = promote ? 0 : min(1 + added, result.count)
-            result.insert(synth, at: insertAt)
-            added += 1
-        }
-        return result
     }
 
 
@@ -248,7 +146,8 @@ public extension T9PinyinSession {
         into candidates: [Candidate],
         precedingContext: String = "",
         personalFrequency: T9PersonalFrequencyStore? = nil,
-        personalFreqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil
+        personalFreqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
+        decodingProfile: DecodingProfile = .daily
     ) -> [Candidate] {
         guard !candidates.isEmpty,
               lockedSegments.isEmpty,
@@ -263,6 +162,7 @@ public extension T9PinyinSession {
             digits: unlockedInput,
             into: candidates,
             context: context,
+            decodingProfile: decodingProfile,
             personalWordBonus: { freqSnap?.wordBonus(for: $0) ?? 0 }
         )
     }
@@ -275,7 +175,8 @@ public extension T9PinyinSession {
         into candidates: [Candidate],
         precedingContext: String = "",
         personalFrequency: T9PersonalFrequencyStore? = nil,
-        personalFreqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil
+        personalFreqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
+        decodingProfile: DecodingProfile = .daily
     ) -> [Candidate] {
         guard lockedSegments.isEmpty,
               !unlockedInput.contains("'"),
@@ -288,12 +189,13 @@ public extension T9PinyinSession {
             digits: unlockedInput,
             into: candidates,
             context: context,
+            decodingProfile: decodingProfile,
             personalWordBonus: { freqSnap?.wordBonus(for: $0) ?? 0 }
         )
     }
 
-    /// Lightweight T9 key-error tolerance covering adjacent-key mistaps (邻键误触),
-    /// single extra digit (多按一位), and single missing digit (少按一位).
+    /// Lightweight T9 key-error tolerance covering adjacent-key mistaps (邻键误触)
+    /// and adjacent digit transpositions (相邻键位错序).
     /// Runs 100% locally against `Mandarin.t9` with zero extra Rime round-trips,
     /// and bails out immediately when exact digits already produce a valid common match.
     func mergingTypoCorrectionCandidates(
@@ -309,9 +211,9 @@ public extension T9PinyinSession {
               strength != .off,
               unlockedInput.last != "'",
               !unlockedInput.contains("'"),
-              (4...18).contains(unlockedInput.count),
+              (4...76).contains(unlockedInput.count),
               unlockedInput.allSatisfy({ ("2"..."9").contains($0) }),
-              lockedSegments.count <= 16,
+              lockedSegments.count <= 20,
               let model = T9SentenceDecoder.shared else { return candidates }
         let context = model.context(from: precedingContext)
         if let first = candidates.first {
@@ -342,7 +244,7 @@ public extension T9PinyinSession {
     }
 }
 
-private final class T9DecodeCache: @unchecked Sendable {
+internal final class T9DecodeCache: @unchecked Sendable {
     struct DecodeKey: Hashable {
         let locksKey: String
         let digits: String
@@ -356,11 +258,32 @@ private final class T9DecodeCache: @unchecked Sendable {
     private var entries: [DecodeKey: (paths: [T9SentenceDecoder.Path], baseline: Int)] = [:]
     private let maxEntries = 32
 
-    // Incremental word-graph prefix cache for consecutive typing.
-    private var lastLocksKey: String = ""
-    private var lastDigits: String = ""
-    private var lastPersonalVersion: Int = -1
-    private var lastWordGraph: [[T9SentenceDecoder.WordEdge]] = []
+    struct BeamCacheKey: Hashable {
+        let locksKey: String
+        let contextKey: Int
+        let personalVersion: Int
+        let width: Int
+        let choiceLimit: Int
+    }
+
+    // Incremental word-graph prefix cache (4-slot LRU) for consecutive typing across exact & fuzzy modes.
+    private struct WordGraphSlot {
+        let locksKey: String
+        let personalVersion: Int
+        var digits: String
+        var graph: [[T9SentenceDecoder.WordEdge]]
+    }
+    private var wordGraphSlots: [WordGraphSlot] = []
+    private let maxWordGraphSlots = 4
+
+    // Incremental Beam DP layer snapshot cache (4-slot LRU) for consecutive T9, 26-key & fuzzy DAG typing.
+    private struct BeamSlot {
+        let key: BeamCacheKey
+        var digits: String
+        var layers: [[T9SentenceDecoder.Path]]
+    }
+    private var beamSlots: [BeamSlot] = []
+    private let maxBeamSlots = 4
 
     func lookup(_ key: DecodeKey) -> (paths: [T9SentenceDecoder.Path], baseline: Int)? {
         lock.lock()
@@ -388,34 +311,87 @@ private final class T9DecodeCache: @unchecked Sendable {
     ) -> (sharedDigitsCount: Int, graph: [[T9SentenceDecoder.WordEdge]])? {
         lock.lock()
         defer { lock.unlock() }
-        guard locksKey == lastLocksKey, personalVersion == lastPersonalVersion,
-              !lastDigits.isEmpty,
-              !digits.contains("'"), !lastDigits.contains("'"),
-              digits.hasPrefix(lastDigits) || lastDigits.hasPrefix(digits) else { return nil }
-        let shared = min(digits.count, lastDigits.count)
-        guard shared >= 4 else { return nil }
-        return (shared, lastWordGraph)
+        guard !digits.contains("'") else { return nil }
+        for slot in wordGraphSlots {
+            guard slot.locksKey == locksKey, slot.personalVersion == personalVersion,
+                  !slot.digits.isEmpty, !slot.digits.contains("'"),
+                  digits.hasPrefix(slot.digits) || slot.digits.hasPrefix(digits) else { continue }
+            let shared = min(digits.count, slot.digits.count)
+            if shared >= 4 {
+                return (shared, slot.graph)
+            }
+        }
+        return nil
     }
 
     func saveWordGraph(locksKey: String, digits: String, personalVersion: Int, graph: [[T9SentenceDecoder.WordEdge]]) {
         lock.lock()
         defer { lock.unlock() }
         guard !digits.contains("'") else { return }
-        lastLocksKey = locksKey
-        lastDigits = digits
-        lastPersonalVersion = personalVersion
-        lastWordGraph = graph
+        if let idx = wordGraphSlots.firstIndex(where: { $0.locksKey == locksKey && $0.personalVersion == personalVersion }) {
+            wordGraphSlots.remove(at: idx)
+        }
+        wordGraphSlots.append(WordGraphSlot(locksKey: locksKey, personalVersion: personalVersion, digits: digits, graph: graph))
+        if wordGraphSlots.count > maxWordGraphSlots {
+            wordGraphSlots.removeFirst()
+        }
+    }
+
+    func reusableBeamPrefix(
+        key: BeamCacheKey,
+        digits: String
+    ) -> (sharedDigitsCount: Int, layers: [[T9SentenceDecoder.Path]])? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !digits.contains("'") else { return nil }
+        for slot in beamSlots where slot.key == key {
+            guard !slot.digits.isEmpty, !slot.digits.contains("'"),
+                  digits.count > slot.digits.count,
+                  digits.hasPrefix(slot.digits),
+                  slot.digits.count >= 8 else { continue }
+            return (slot.digits.count, slot.layers)
+        }
+        return nil
+    }
+
+    func saveBeamLayers(
+        key: BeamCacheKey,
+        digits: String,
+        layers: [[T9SentenceDecoder.Path]]
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !digits.contains("'"), digits.count >= 6 else { return }
+        if let idx = beamSlots.firstIndex(where: { $0.key == key }) {
+            beamSlots.remove(at: idx)
+        }
+        beamSlots.append(BeamSlot(key: key, digits: digits, layers: layers))
+        if beamSlots.count > maxBeamSlots {
+            beamSlots.removeFirst()
+        }
     }
 }
 
 private final class T9DecoderBox: @unchecked Sendable {
+    private static let disableBundledGrammarEnv: Bool =
+        ProcessInfo.processInfo.environment["SHUISHUI_DISABLE_BUNDLED_GRAMMAR"] == "1"
+    private static let bundledMandarinURL: URL? =
+        Bundle.logicResources.url(forResource: "Mandarin", withExtension: "t9")
+    private static let bundledLiteGrammarURL: URL? =
+        Bundle.logicResources.url(forResource: "WanxiangLite", withExtension: "gram")
+
     private let lock = NSLock()
     private var cached: T9SentenceDecoder?
     private var cachedSourceKey: String?
     private var cachedIsFull: Bool = false
+    private var cachedTier: OfflineLexiconTier?
+    private var cachedGen: Int = -1
     private var customMandarinURL: URL?
     private var cachedGrammar: WanxiangGrammar?
     private var cachedGrammarURL: URL?
+    private var cachedGrammarSourceKey: String?
+    private var cachedGrammarTier: OfflineLexiconTier?
+    private var cachedGrammarGen: Int = -1
 
     func isUsingFullLexicon() -> Bool {
         lock.lock()
@@ -430,11 +406,16 @@ private final class T9DecoderBox: @unchecked Sendable {
             cached = nil
             cachedSourceKey = nil
             cachedIsFull = false
+            cachedTier = nil
+            cachedGen = -1
         }
         if cachedGrammarURL != grammarURL {
             cachedGrammar?.releaseMemory()
             cachedGrammar = nil
             cachedGrammarURL = grammarURL
+            cachedGrammarSourceKey = nil
+            cachedGrammarTier = nil
+            cachedGrammarGen = -1
         }
         lock.unlock()
 
@@ -443,6 +424,7 @@ private final class T9DecoderBox: @unchecked Sendable {
             lock.lock()
             if cachedGrammarURL == grammarURL {
                 cachedGrammar = loaded
+                cachedGrammarSourceKey = "custom:\(grammarURL.path)"
             }
             lock.unlock()
         }
@@ -450,56 +432,148 @@ private final class T9DecoderBox: @unchecked Sendable {
 
     func getGrammar() -> WanxiangGrammar? {
         lock.lock()
-        if let g = cachedGrammar, g.isLoaded {
+        if let overrideURL = cachedGrammarURL {
+            let expectedKey = "custom:\(overrideURL.path)"
+            if cachedGrammarSourceKey == expectedKey {
+                let g = cachedGrammar
+                lock.unlock()
+                return (g?.isLoaded == true) ? g : nil
+            }
             lock.unlock()
-            return g
+            let reloaded = WanxiangGrammar(fileURL: overrideURL)
+            lock.lock()
+            if cachedGrammarURL == overrideURL {
+                cachedGrammar?.releaseMemory()
+                cachedGrammar = reloaded
+                cachedGrammarSourceKey = expectedKey
+                lock.unlock()
+                return (reloaded?.isLoaded == true) ? reloaded : nil
+            }
+            let current = cachedGrammar
+            lock.unlock()
+            return (current?.isLoaded == true) ? current : nil
         }
-        let url = cachedGrammarURL
+        let existingGrammar = cachedGrammar
+        let existingSourceKey = cachedGrammarSourceKey
+        let existingTier = cachedGrammarTier
+        let existingGen = cachedGrammarGen
         lock.unlock()
-        guard let url else { return nil }
-        guard let reloaded = WanxiangGrammar(fileURL: url) else { return nil }
+
+        let prefs = PreferencesStore()
+        let tier = prefs.offlineLexiconTier
+        let gen = prefs.lexiconPackGeneration
+
+        // Fast path: tier & generation unchanged -> return cached grammar with zero FileManager/Bundle syscalls.
+        if existingSourceKey != nil && existingTier == tier && existingGen == gen {
+            return (existingGrammar?.isLoaded == true) ? existingGrammar : nil
+        }
+        if existingSourceKey == "none" && existingTier == tier && existingGen == gen {
+            return nil
+        }
+
+        let targetURL: URL?
+        let sourceKey: String
+        if tier == .full, let installedURL = OfflineLexiconPackLayout.installedWanxiangGrammarURL() {
+            targetURL = installedURL
+            sourceKey = "full:g\(gen):\(installedURL.path)"
+        } else if !Self.disableBundledGrammarEnv, let bundledLiteURL = Self.bundledLiteGrammarURL {
+            targetURL = bundledLiteURL
+            sourceKey = "lite:bundled:\(bundledLiteURL.path)"
+        } else {
+            targetURL = nil
+            sourceKey = "none"
+        }
+
         lock.lock()
-        if cachedGrammarURL == url {
-            cachedGrammar = reloaded
+        if sourceKey == "none" {
+            cachedGrammar?.releaseMemory()
+            cachedGrammar = nil
+            cachedGrammarSourceKey = "none"
+            cachedGrammarTier = tier
+            cachedGrammarGen = gen
             lock.unlock()
-            return reloaded
+            return nil
+        }
+        if cachedGrammarSourceKey == sourceKey {
+            cachedGrammarTier = tier
+            cachedGrammarGen = gen
+            let g = cachedGrammar
+            lock.unlock()
+            return (g?.isLoaded == true) ? g : nil
+        }
+        lock.unlock()
+
+        guard let url = targetURL else { return nil }
+        let reloaded = WanxiangGrammar(fileURL: url)
+        lock.lock()
+        if cachedGrammarURL == nil {
+            cachedGrammar?.releaseMemory()
+            cachedGrammar = reloaded
+            cachedGrammarSourceKey = sourceKey
+            cachedGrammarTier = tier
+            cachedGrammarGen = gen
+            lock.unlock()
+            return (reloaded?.isLoaded == true) ? reloaded : nil
         }
         let current = cachedGrammar
         lock.unlock()
-        return current
+        return (current?.isLoaded == true) ? current : nil
     }
 
     func getOrLoad() -> T9SentenceDecoder? {
         lock.lock()
-        let overrideURL = customMandarinURL
+        if let overrideURL = customMandarinURL {
+            let expectedKey = "custom:\(overrideURL.path)"
+            if let cached, cachedSourceKey == expectedKey {
+                lock.unlock()
+                return cached
+            }
+            lock.unlock()
+            guard let data = try? Data(contentsOf: overrideURL, options: .alwaysMapped),
+                  let decoded = T9SentenceDecoder(data) else {
+                return nil
+            }
+            lock.lock()
+            defer { lock.unlock() }
+            if customMandarinURL == overrideURL {
+                cached = decoded
+                cachedSourceKey = expectedKey
+                cachedIsFull = true
+            }
+            return decoded
+        }
+        let existing = cached
+        let existingTier = cachedTier
+        let existingGen = cachedGen
         lock.unlock()
+
+        let prefs = PreferencesStore()
+        let tier = prefs.offlineLexiconTier
+        let gen = prefs.lexiconPackGeneration
+
+        // Fast path: tier & generation unchanged -> return cached decoder with zero FileManager/Bundle syscalls.
+        if let existing, existingTier == tier && existingGen == gen {
+            return existing
+        }
 
         let targetURL: URL?
         let isFull: Bool
         let sourceKey: String
-        if let overrideURL {
-            targetURL = overrideURL
+        let fullURL = (tier == .full) ? OfflineLexiconPackLayout.installedMandarinFullURL() : nil
+        if let fullURL {
+            targetURL = fullURL
             isFull = true
-            sourceKey = "custom:\(overrideURL.path)"
         } else {
-            let prefs = PreferencesStore()
-            let wantsFull = prefs.offlineLexiconTier == .full
-            let gen = prefs.lexiconPackGeneration
-            let fullURL = wantsFull ? OfflineLexiconPackLayout.installedMandarinFullURL() : nil
-            if let fullURL {
-                targetURL = fullURL
-                isFull = true
-            } else {
-                targetURL = Bundle.logicResources.url(forResource: "Mandarin", withExtension: "t9")
-                isFull = false
-            }
-            guard let url = targetURL else { return nil }
-            sourceKey = "\(isFull ? "full" : "lite"):g\(gen):\(url.path)"
+            targetURL = Self.bundledMandarinURL
+            isFull = false
         }
         guard let url = targetURL else { return nil }
+        sourceKey = "\(isFull ? "full" : "lite"):g\(gen):\(url.path)"
 
         lock.lock()
         if let cached, cachedSourceKey == sourceKey {
+            cachedTier = tier
+            cachedGen = gen
             lock.unlock()
             return cached
         }
@@ -509,7 +583,7 @@ private final class T9DecoderBox: @unchecked Sendable {
               let decoded = T9SentenceDecoder(data) else {
             // Fall back to bundled lite Mandarin.t9 if the downloaded full file is unreadable.
             if isFull,
-               let fallbackURL = Bundle.logicResources.url(forResource: "Mandarin", withExtension: "t9"),
+               let fallbackURL = Self.bundledMandarinURL,
                let fallbackData = try? Data(contentsOf: fallbackURL, options: .alwaysMapped),
                let fallbackDecoded = T9SentenceDecoder(fallbackData) {
                 lock.lock()
@@ -517,6 +591,8 @@ private final class T9DecoderBox: @unchecked Sendable {
                 cached = fallbackDecoded
                 cachedSourceKey = "lite:fallback:\(fallbackURL.path)"
                 cachedIsFull = false
+                cachedTier = tier
+                cachedGen = gen
                 return fallbackDecoded
             }
             return nil
@@ -527,6 +603,8 @@ private final class T9DecoderBox: @unchecked Sendable {
         cached = decoded
         cachedSourceKey = sourceKey
         cachedIsFull = isFull
+        cachedTier = tier
+        cachedGen = gen
         return decoded
     }
 
@@ -535,8 +613,13 @@ private final class T9DecoderBox: @unchecked Sendable {
         cached = nil
         cachedSourceKey = nil
         cachedIsFull = false
+        cachedTier = nil
+        cachedGen = -1
         cachedGrammar?.releaseMemory()
         cachedGrammar = nil
+        cachedGrammarSourceKey = nil
+        cachedGrammarTier = nil
+        cachedGrammarGen = -1
         lock.unlock()
     }
 }
@@ -552,6 +635,12 @@ internal struct T9SentenceDecoder {
     static func releaseMemory() {
         sharedBox.release()
         T9StandaloneResources.releaseMemory()
+        releaseFuzzyTables()
+    }
+
+    static func releaseFuzzyTables() {
+        T9FuzzyTables.releaseMemory()
+        releasePinyin26FuzzyTables()
     }
 
     struct Letter {
@@ -598,10 +687,34 @@ internal struct T9SentenceDecoder {
         }
     }
 
+    private final class InitialLetterBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cached: [String: [Letter]]?
+
+        func getOrBuild(_ builder: () -> [String: [Letter]]) -> [String: [Letter]] {
+            lock.lock()
+            if let existing = cached {
+                lock.unlock()
+                return existing
+            }
+            lock.unlock()
+            let built = builder()
+            lock.lock()
+            if let existing = cached {
+                lock.unlock()
+                return existing
+            }
+            cached = built
+            lock.unlock()
+            return built
+        }
+    }
+
     internal let data: Data
     private let tuning = T9DecoderTuning.default
-    private let cache = T9DecodeCache()
+    internal let cache = T9DecodeCache()
     private let abbrevIndexBox = AbbreviationIndexBox()
+    private let initialLetterBox = InitialLetterBox()
     private let isWeightedPhrases: Bool
     private let phraseStartU64: Int
     private let phraseCount: Int
@@ -611,40 +724,87 @@ internal struct T9SentenceDecoder {
     private let wordBigramCount: Int
     private let abbrevStartU64: Int
     private let abbrevCount: Int
+    private let p26AbbrevStartU64: Int
+    internal let p26AbbrevCount: Int
     private let offsets: [Int]
+    private let bigramEndOffsets: [Int]
+    private let phrase2Offsets: [Int32]
+    private let phrase3Offsets: [Int32]
+    private let phrase4Offsets: [Int32]
+    private let phrase5Offsets: [Int32]
     private let records: Int
-    internal var byIDAndDigits = [Int: [String: Letter]]()
+    internal var byIDAndDigits: [[(digits: String, letter: Letter)]]
+    internal var byIDAllPinyins: [[Letter]]
     internal var byChar = [Character: Letter]()
-    internal var byID = [Int: Letter]()
+    internal var byID: [Letter?]
     internal var byDigits = [String: [Letter]]()
+    internal var digitSyllableCount = [String: Int]()
     internal var byPinyin = [String: [Letter]]()
     internal var byInitialDigit = [Character: [Letter]]()
+    internal var byInitialLetter: [String: [Letter]] {
+        initialLetterBox.getOrBuild {
+            var initialLetterBest = [String: [Int: Letter]]()
+            initialLetterBest.reserveCapacity(30)
+            for (py, list) in byPinyin {
+                guard let firstChar = py.first else { continue }
+                let keys: [String]
+                if py.hasPrefix("zh") {
+                    keys = ["z", "zh"]
+                } else if py.hasPrefix("ch") {
+                    keys = ["c", "ch"]
+                } else if py.hasPrefix("sh") {
+                    keys = ["s", "sh"]
+                } else {
+                    keys = [String(firstChar)]
+                }
+                for k in keys {
+                    var bucket = initialLetterBest[k] ?? [:]
+                    for letter in list.prefix(12) {
+                        if let existing = bucket[letter.id] {
+                            if letter.prior > existing.prior { bucket[letter.id] = letter }
+                        } else {
+                            bucket[letter.id] = letter
+                        }
+                    }
+                    initialLetterBest[k] = bucket
+                }
+            }
+            var result = [String: [Letter]]()
+            result.reserveCapacity(initialLetterBest.count)
+            for (k, bucket) in initialLetterBest {
+                result[k] = Array(bucket.values.sorted { $0.prior > $1.prior }.prefix(32))
+            }
+            return result
+        }
+    }
 
-    // Scripts/build_t9.py writes little-endian records (T9C5 exact-abbrev+word-bigram, T9C4 word-bigram, T9C3 word-lattice, T9C2 weighted phrases, or legacy T9C1).
+    // Scripts/build_t9.py writes little-endian records (T9C6 p26-native-abbrev, T9C5 exact-abbrev+word-bigram, T9C4 word-bigram, T9C3 word-lattice, T9C2 weighted phrases, or legacy T9C1).
     fileprivate init?(_ data: Data) {
+        let isV6 = data.count >= 32 && data.prefix(4).elementsEqual("T9C6".utf8)
         let isV5 = data.count >= 32 && data.prefix(4).elementsEqual("T9C5".utf8)
         let isV4 = data.count >= 24 && data.prefix(4).elementsEqual("T9C4".utf8)
         let isV3 = data.count >= 24 && data.prefix(4).elementsEqual("T9C3".utf8)
         let isV2 = data.count >= 16 && data.prefix(4).elementsEqual("T9C2".utf8)
         let isV1 = data.count >= 16 && data.prefix(4).elementsEqual("T9C1".utf8)
-        guard isV5 || isV4 || isV3 || isV2 || isV1 else { return nil }
-        isWeightedPhrases = isV5 || isV4 || isV3 || isV2
-        let hasExtendedHeader = isV5 || isV4 || isV3
-        let headerBytes = isV5 ? 32 : (hasExtendedHeader ? 24 : 16)
+        guard isV6 || isV5 || isV4 || isV3 || isV2 || isV1 else { return nil }
+        isWeightedPhrases = isV6 || isV5 || isV4 || isV3 || isV2
+        let hasExtendedHeader = isV6 || isV5 || isV4 || isV3
+        let headerBytes = (isV6 || isV5) ? 32 : (hasExtendedHeader ? 24 : 16)
         let header = data.withUnsafeBytes { Array($0.bindMemory(to: UInt32.self).prefix(headerBytes / 4)) }
         phraseStartU64 = headerBytes / 8
         phraseCount = Int(header[1])
         let recordCount = Int(header[2])
         let textLen = Int(header[3])
         let latticeEntries = hasExtendedHeader ? Int(header[4]) : 0
-        let bigramEntries = (isV5 || isV4) ? Int(header[5]) : 0
-        let abbrevEntries = isV5 ? Int(header[6]) : 0
+        let bigramEntries = (isV6 || isV5 || isV4) ? Int(header[5]) : 0
+        let abbrevEntries = (isV6 || isV5) ? Int(header[6]) : 0
+        let p26AbbrevEntries = isV6 ? Int(header[7]) : 0
         let start = headerBytes + 8 * phraseCount
         let end = start + 4097 * 4
         let alphabet = end + recordCount * 4
         let textEnd = alphabet + textLen
         let paddedTextEnd = hasExtendedHeader ? ((textEnd + 7) & ~7) : textEnd
-        let expectedSize = paddedTextEnd + latticeEntries * 16 + bigramEntries * 8 + abbrevEntries * 16
+        let expectedSize = paddedTextEnd + latticeEntries * 16 + bigramEntries * 8 + abbrevEntries * 16 + p26AbbrevEntries * 16
         guard expectedSize == data.count else { return nil }
         let bounds = data.withUnsafeBytes { bytes in
             bytes.bindMemory(to: UInt32.self)[(start / 4)..<(end / 4)].map(Int.init)
@@ -660,12 +820,85 @@ internal struct T9SentenceDecoder {
         self.wordBigramCount = bigramEntries
         self.abbrevStartU64 = self.wordBigramStartU64 + bigramEntries
         self.abbrevCount = abbrevEntries
+        self.p26AbbrevStartU64 = self.abbrevStartU64 + abbrevEntries * 2
+        self.p26AbbrevCount = p26AbbrevEntries
         offsets = bounds
         records = end / 4
 
+        // Precompute per-char bigram/trigram split offset (older == 0 vs older > 0) in ~0.15ms,
+        // shrinking bigram searches by ~3.4x (5-15x on high-frequency characters).
+        var biEnds = [Int](repeating: 0, count: 4096)
+        data.withUnsafeBytes { bytes in
+            let table = bytes.bindMemory(to: UInt32.self)
+            let recBase = end / 4
+            for prev in 0..<4096 {
+                var lo = bounds[prev]
+                var hi = bounds[prev + 1]
+                while lo < hi {
+                    let mid = (lo &+ hi) >> 1
+                    if (table[recBase &+ mid] >> 20) == 0 {
+                        lo = mid &+ 1
+                    } else {
+                        hi = mid
+                    }
+                }
+                biEnds[prev] = lo
+            }
+        }
+        bigramEndOffsets = biEnds
+
+        // Precompute 4 compact first-char offset tables (4 * 4097 * 4B = 64 KB) for O(1)-bucket
+        // phraseTier lookups (shrinks binary search from 246k entries to ~18 entries in 1-2 cache lines).
+        var p2 = [Int32](repeating: Int32(phraseStartU64), count: 4097)
+        var p3 = [Int32](repeating: Int32(phraseStartU64), count: 4097)
+        var p4 = [Int32](repeating: Int32(phraseStartU64), count: 4097)
+        var p5 = [Int32](repeating: Int32(phraseStartU64), count: 4097)
+        let pStart = phraseStartU64
+        let pCount = phraseCount
+        let pEnd = pStart + pCount
+        let weighted = isWeightedPhrases
+        data.withUnsafeBytes { bytes in
+            let words = bytes.bindMemory(to: UInt64.self)
+            guard let base = words.baseAddress, pCount > 0 else { return }
+            @inline(__always)
+            func phraseKey(_ idx: Int) -> UInt64 {
+                weighted ? (base[idx] >> 4) : base[idx]
+            }
+            func lowerBound(_ threshold: UInt64) -> Int {
+                var lo = pStart, hi = pEnd
+                while lo < hi {
+                    let mid = (lo &+ hi) >> 1
+                    if phraseKey(mid) < threshold { lo = mid &+ 1 } else { hi = mid }
+                }
+                return lo
+            }
+            let s3 = lowerBound(UInt64(1) << 24)
+            let s4 = lowerBound(UInt64(1) << 36)
+            let s5 = lowerBound(UInt64(1) << 48)
+            func fillBuckets(_ arr: inout [Int32], start: Int, end: Int, shift: Int) {
+                var cur = start
+                for c in 0..<4096 {
+                    arr[c] = Int32(cur)
+                    while cur < end && Int((phraseKey(cur) >> shift) & 0xFFF) <= c {
+                        cur &+= 1
+                    }
+                }
+                arr[4096] = Int32(end)
+            }
+            fillBuckets(&p2, start: pStart, end: s3, shift: 12)
+            fillBuckets(&p3, start: s3, end: s4, shift: 24)
+            fillBuckets(&p4, start: s4, end: s5, shift: 36)
+            fillBuckets(&p5, start: s5, end: pEnd, shift: 48)
+        }
+        phrase2Offsets = p2
+        phrase3Offsets = p3
+        phrase4Offsets = p4
+        phrase5Offsets = p5
+
         byChar.reserveCapacity(4096)
-        byID.reserveCapacity(4096)
-        byIDAndDigits.reserveCapacity(4096)
+        byID = Array(repeating: nil, count: 4096)
+        byIDAndDigits = Array(repeating: [], count: 4096)
+        byIDAllPinyins = Array(repeating: [], count: 4096)
         byDigits.reserveCapacity(260)
         byPinyin.reserveCapacity(440)
         byInitialDigit.reserveCapacity(8)
@@ -677,66 +910,144 @@ internal struct T9SentenceDecoder {
         var pinyinToDigitsCache = [String: String]()
         pinyinToDigitsCache.reserveCapacity(440)
 
-        for line in String(decoding: data[alphabet..<textEnd], as: UTF8.self).split(separator: "\n") {
-            let fields = line.split(separator: " ")
-            guard fields.count == 4, let id = Int(fields[0]), (3..<4096).contains(id),
-                  let char = fields[1].first, let prior = Int(fields[3]) else { return nil }
-            let pinyin = String(fields[2])
-            let letter = Letter(id: id, char: char, pinyin: pinyin, prior: prior)
-            if prior > (byChar[char]?.prior ?? Int.min) {
-                byChar[char] = letter
-                byID[id] = letter
-            }
-            let d: String
-            if let cached = pinyinToDigitsCache[pinyin] {
-                d = cached
-            } else {
-                let computed = T9PinyinSession.digits(for: pinyin)
-                pinyinToDigitsCache[pinyin] = computed
-                d = computed
-            }
-            if let existing = byIDAndDigits[id]?[d] {
-                if prior > existing.prior {
-                    byIDAndDigits[id, default: [:]][d] = letter
+        let parseOK: Bool = data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
+            var pos = alphabet
+            while pos < textEnd {
+                // Skip empty lines if any
+                if base[pos] == 10 { pos += 1; continue }
+                // 1. Parse id (ASCII digits)
+                var id = 0
+                var idDigits = 0
+                while pos < textEnd {
+                    let b = base[pos]
+                    if b >= 48 && b <= 57 {
+                        id = id &* 10 &+ Int(b - 48)
+                        idDigits += 1
+                        pos += 1
+                    } else {
+                        break
+                    }
                 }
-            } else {
-                byIDAndDigits[id, default: [:]][d] = letter
+                guard idDigits > 0, (3..<4096).contains(id), pos < textEnd, base[pos] == 32 else { return false }
+                pos += 1
+
+                // 2. Parse single UTF-8 character up to next space
+                let charStart = pos
+                while pos < textEnd && base[pos] != 32 { pos += 1 }
+                guard pos > charStart, pos < textEnd, base[pos] == 32 else { return false }
+                let charSlice = UnsafeBufferPointer(start: base + charStart, count: pos - charStart)
+                guard let char = String(decoding: charSlice, as: UTF8.self).first else { return false }
+                pos += 1
+
+                // 3. Parse ASCII pinyin up to next space
+                let pyStart = pos
+                while pos < textEnd && base[pos] != 32 { pos += 1 }
+                guard pos > pyStart, pos < textEnd, base[pos] == 32 else { return false }
+                let pySlice = UnsafeBufferPointer(start: base + pyStart, count: pos - pyStart)
+                let pinyin = String(decoding: pySlice, as: UTF8.self)
+                let firstByte = base[pyStart]
+                pos += 1
+
+                // 4. Parse signed integer prior up to '\n' or end
+                var neg = false
+                if pos < textEnd && base[pos] == 45 {
+                    neg = true
+                    pos += 1
+                }
+                var prior = 0
+                var priorDigits = 0
+                while pos < textEnd {
+                    let b = base[pos]
+                    if b >= 48 && b <= 57 {
+                        prior = prior &* 10 &+ Int(b - 48)
+                        priorDigits += 1
+                        pos += 1
+                    } else {
+                        break
+                    }
+                }
+                guard priorDigits > 0 else { return false }
+                if neg { prior = -prior }
+                if pos < textEnd {
+                    guard base[pos] == 10 else { return false }
+                    pos += 1
+                }
+
+                let letter = Letter(id: id, char: char, pinyin: pinyin, prior: prior)
+                if prior > (byChar[char]?.prior ?? Int.min) {
+                    byChar[char] = letter
+                    byID[id] = letter
+                }
+                let d: String
+                if let cached = pinyinToDigitsCache[pinyin] {
+                    d = cached
+                } else {
+                    let computed = T9PinyinSession.digits(for: pinyin)
+                    pinyinToDigitsCache[pinyin] = computed
+                    d = computed
+                }
+                if let existingIdx = byIDAndDigits[id].firstIndex(where: { $0.digits == d }) {
+                    if prior > byIDAndDigits[id][existingIdx].letter.prior {
+                        byIDAndDigits[id][existingIdx].letter = letter
+                    }
+                } else {
+                    byIDAndDigits[id].append((d, letter))
+                }
+                byDigits[d, default: []].append(letter)
+                byPinyin[pinyin, default: []].append(letter)
+                byIDAllPinyins[id].append(letter)
+                if firstByte >= 97 && firstByte <= 122,
+                   let digit = asciiDigitMap[Int(firstByte - 97)] {
+                    byInitialDigit[digit, default: []].append(letter)
+                }
             }
-            byDigits[d, default: []].append(letter)
-            byPinyin[pinyin, default: []].append(letter)
-            if let firstByte = pinyin.utf8.first, firstByte >= 97, firstByte <= 122,
-               let digit = asciiDigitMap[Int(firstByte - 97)] {
-                byInitialDigit[digit, default: []].append(letter)
-            }
+            return true
+        }
+        guard parseOK else { return nil }
+
+        for id in 3..<4096 where byIDAllPinyins[id].count > 1 {
+            byIDAllPinyins[id].sort { $0.prior > $1.prior }
         }
         for key in byDigits.keys {
-            byDigits[key] = byDigits[key]?.map { letter in
-                var copy = letter
-                if let primary = byChar[letter.char], letter.prior <= primary.prior - 10 {
-                    copy.isRareReading = true
+            if var list = byDigits[key] {
+                for idx in list.indices {
+                    if let primary = byID[list[idx].id], list[idx].prior <= primary.prior - 10 {
+                        list[idx].isRareReading = true
+                    }
                 }
-                return copy
-            }.sorted { $0.prior > $1.prior }
+                list.sort { $0.prior > $1.prior }
+                byDigits[key] = list
+                var distinctSyllables = Set<String>()
+                for item in list {
+                    distinctSyllables.insert(item.pinyin)
+                }
+                digitSyllableCount[key] = max(1, distinctSyllables.count)
+            }
         }
         for key in byPinyin.keys {
-            byPinyin[key] = byPinyin[key]?.map { letter in
-                var copy = letter
-                if let primary = byChar[letter.char], letter.prior <= primary.prior - 10 {
-                    copy.isRareReading = true
+            if var list = byPinyin[key] {
+                for idx in list.indices {
+                    if let primary = byID[list[idx].id], list[idx].prior <= primary.prior - 10 {
+                        list[idx].isRareReading = true
+                    }
                 }
-                return copy
-            }.sorted { $0.prior > $1.prior }
+                list.sort { $0.prior > $1.prior }
+                byPinyin[key] = list
+            }
         }
         for key in byInitialDigit.keys {
-            byInitialDigit[key] = byInitialDigit[key]?.map { letter in
-                var copy = letter
-                if let primary = byChar[letter.char], letter.prior <= primary.prior - 10 {
-                    copy.isRareReading = true
+            if var list = byInitialDigit[key] {
+                for idx in list.indices {
+                    if let primary = byID[list[idx].id], list[idx].prior <= primary.prior - 10 {
+                        list[idx].isRareReading = true
+                    }
                 }
-                return copy
-            }.sorted { $0.prior > $1.prior }
-            if let list = byInitialDigit[key], list.count > 36 {
-                byInitialDigit[key] = Array(list.prefix(36))
+                list.sort { $0.prior > $1.prior }
+                if list.count > 36 {
+                    list.removeSubrange(36..<list.count)
+                }
+                byInitialDigit[key] = list
             }
         }
     }
@@ -909,25 +1220,58 @@ internal struct T9SentenceDecoder {
         return key
     }
 
-    /// Binary-searches the mmap'd T9C4 word-bigram table for (prevWordKey, nextWordKey).
-    private func wordBigramBonus(
+    /// Interpolation + clamped-window binary search on the mmap'd T9C4 word-bigram table for (prevWordKey, nextWordKey).
+    /// Because `targetHash` is a uniformly distributed 58-bit splitmix64 hash, 1-step interpolation lands
+    /// within ±2048 entries >99.98% of the time, cutting L3-miss probes nearly in half with zero extra RAM.
+    @inline(__always)
+    internal func wordBigramBonus(
         _ prevWordKey: UInt64,
         _ nextWordKey: UInt64,
         in words: UnsafeBufferPointer<UInt64>
     ) -> Int {
-        guard wordBigramCount > 0, prevWordKey != 0, nextWordKey != 0, tuning.wordBigramScale > 0 else { return 0 }
+        guard wordBigramCount > 0, prevWordKey != 0, nextWordKey != 0, tuning.wordBigramScale > 0,
+              let base = words.baseAddress else { return 0 }
         let targetHash = Self.hashWordPair58(prevWordKey, nextWordKey)
-        var low = 0, high = wordBigramCount
+        let start = wordBigramStartU64
+        let count = wordBigramCount
+        let (hiMul, loMul) = targetHash.multipliedFullWidth(by: UInt64(count))
+        var est = Int((hiMul << 6) | (loMul >> 58))
+        if est >= count { est = count &- 1 }
+        let estEntry = base[start &+ est]
+        let estHash = estEntry >> 6
+        if estHash == targetHash {
+            let rawBonus = Int(estEntry & 0x3F)
+            return (rawBonus * tuning.wordBigramScale) / 16
+        }
+        var low: Int
+        var high: Int
+        if estHash < targetHash {
+            low = est &+ 1
+            let bound = est &+ 2048
+            if bound < count && (base[start &+ bound] >> 6) >= targetHash {
+                high = bound &+ 1
+            } else {
+                high = count
+            }
+        } else {
+            high = est
+            let bound = est &- 2048
+            if bound > 0 && (base[start &+ bound] >> 6) <= targetHash {
+                low = bound
+            } else {
+                low = 0
+            }
+        }
         while low < high {
-            let mid = (low + high) / 2
-            if (words[wordBigramStartU64 + mid] >> 6) < targetHash {
-                low = mid + 1
+            let mid = (low &+ high) >> 1
+            if (base[start &+ mid] >> 6) < targetHash {
+                low = mid &+ 1
             } else {
                 high = mid
             }
         }
-        if low < wordBigramCount {
-            let entry = words[wordBigramStartU64 + low]
+        if low < count {
+            let entry = base[start &+ low]
             if (entry >> 6) == targetHash {
                 let rawBonus = Int(entry & 0x3F)
                 return (rawBonus * tuning.wordBigramScale) / 16
@@ -950,23 +1294,50 @@ internal struct T9SentenceDecoder {
     }
 
     /// Looks up the quantized log-frequency tier (1...15) for a 2–5 character phrase key, or 0 if absent.
+    /// Uses precomputed 4096-bucket first-character offsets to shrink search to ~1–2 cache lines.
+    @inline(__always)
     private func phraseTier(_ key: UInt64, in words: UnsafeBufferPointer<UInt64>) -> Int {
-        var low = phraseStartU64, high = phraseStartU64 + phraseCount
+        guard let base = words.baseAddress else { return 0 }
+        let lowIdx: Int
+        let highIdx: Int
+        if key < (UInt64(1) << 24) {
+            let c = Int((key >> 12) & 0xFFF)
+            lowIdx = Int(phrase2Offsets[c])
+            highIdx = Int(phrase2Offsets[c &+ 1])
+        } else if key < (UInt64(1) << 36) {
+            let c = Int((key >> 24) & 0xFFF)
+            lowIdx = Int(phrase3Offsets[c])
+            highIdx = Int(phrase3Offsets[c &+ 1])
+        } else if key < (UInt64(1) << 48) {
+            let c = Int((key >> 36) & 0xFFF)
+            lowIdx = Int(phrase4Offsets[c])
+            highIdx = Int(phrase4Offsets[c &+ 1])
+        } else {
+            let c = Int((key >> 48) & 0xFFF)
+            lowIdx = Int(phrase5Offsets[c])
+            highIdx = Int(phrase5Offsets[c &+ 1])
+        }
+        if lowIdx >= highIdx { return 0 }
+        var low = lowIdx
+        var high = highIdx
         if isWeightedPhrases {
             while low < high {
-                let mid = (low + high) / 2
-                if (words[mid] >> 4) < key { low = mid + 1 } else { high = mid }
+                let mid = (low &+ high) >> 1
+                if (base[mid] >> 4) < key { low = mid &+ 1 } else { high = mid }
             }
-            if low < phraseStartU64 + phraseCount, (words[low] >> 4) == key {
-                return Int(words[low] & 0xF)
+            if low < highIdx {
+                let entry = base[low]
+                if (entry >> 4) == key {
+                    return Int(entry & 0xF)
+                }
             }
             return 0
         }
         while low < high {
-            let mid = (low + high) / 2
-            if words[mid] < key { low = mid + 1 } else { high = mid }
+            let mid = (low &+ high) >> 1
+            if base[mid] < key { low = mid &+ 1 } else { high = mid }
         }
-        return (low < phraseStartU64 + phraseCount && words[low] == key) ? 6 : 0
+        return (low < highIdx && base[low] == key) ? 6 : 0
     }
 
     struct WordEdge {
@@ -974,6 +1345,67 @@ internal struct T9SentenceDecoder {
         let letters: [Letter]
         let tier: Int
         let wordKey: UInt64
+        var freq16: UInt16 = 0
+        var penalty: Int = 0
+        var initialCount: Int = 0
+        var editCount: Int = 0
+    }
+
+    internal struct P26AbbrevRawEntry {
+        let ids: [Int]
+        let priority: Int
+    }
+
+    @inline(__always)
+    internal static func encodeP26InitialKey(_ initials: [UInt8]) -> UInt64? {
+        let n = initials.count
+        guard (2...4).contains(n) else { return nil }
+        var packed: UInt64 = 0
+        for b in initials {
+            guard b >= 97 && b <= 122 else { return nil }
+            packed = (packed << 5) | UInt64(b - 97)
+        }
+        return (UInt64(n) << 60) | packed
+    }
+
+    /// Binary-searches the mmap'd T9C6 26-key collision-free initial-keyed word index (2..4 chars).
+    /// Returns raw char ID arrays and priorities ordered by frequency descending.
+    internal func lookupP26NativeAbbrevs(
+        initials: [UInt8],
+        in words: UnsafeBufferPointer<UInt64>,
+        limit: Int = 32
+    ) -> [P26AbbrevRawEntry] {
+        guard p26AbbrevCount > 0, let p26Key = Self.encodeP26InitialKey(initials) else { return [] }
+        let expectedCount = initials.count
+        var low = 0, high = p26AbbrevCount
+        while low < high {
+            let mid = (low + high) / 2
+            if words[p26AbbrevStartU64 + mid * 2] < p26Key {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        var results: [P26AbbrevRawEntry] = []
+        var idx = low
+        while idx < p26AbbrevCount && results.count < limit {
+            let base = p26AbbrevStartU64 + idx * 2
+            guard words[base] == p26Key else { break }
+            let payload = words[base + 1]
+            let priority = Int(payload & 0xFF)
+            let charCount = Int((payload >> 8) & 0xFF)
+            if charCount == expectedCount {
+                var key = payload >> 16
+                var ids = Array(repeating: 0, count: charCount)
+                for pos in stride(from: charCount - 1, through: 0, by: -1) {
+                    ids[pos] = Int(key & 0xFFF)
+                    key >>= 12
+                }
+                results.append(P26AbbrevRawEntry(ids: ids, priority: priority))
+            }
+            idx += 1
+        }
+        return results
     }
 
     /// Binary-searches the mmap'd T9C5 exact-pinyin pure-initial abbreviation table (2..4 keys).
@@ -1019,9 +1451,10 @@ internal struct T9SentenceDecoder {
                         let targetDigit = digitChars[pos]
                         // Pick the character reading whose initial letter maps to targetDigit (polyphone-exact).
                         var chosenInitial: String?
-                        if let readingMap = byIDAndDigits[cid] {
+                        let readings = byIDAndDigits[cid]
+                        if !readings.isEmpty {
                             var bestPrior = Int.min
-                            for (d, letter) in readingMap {
+                            for (d, letter) in readings {
                                 if d.first == targetDigit, let firstChar = letter.pinyin.first, letter.prior > bestPrior {
                                     bestPrior = letter.prior
                                     chosenInitial = String(firstChar)
@@ -1060,27 +1493,200 @@ internal struct T9SentenceDecoder {
         return (UInt64(count) << 57) | packed
     }
 
-    /// Resolves exact per-character `Letter` readings for `ids` so their concatenated T9 digits
-    /// match `targetDigits` byte-for-byte (critical for polyphones like 这=zhe/zhei, 了=le/liao).
-    private func matchLetters(ids: [Int], targetDigits: Substring) -> [Letter]? {
+    /// Encodes a lowercase ASCII pinyin substring directly into the 3-bit-per-letter lattice bucket key
+    /// without allocating an intermediate T9 digit string.
+    internal static func encodePinyinKey(_ slice: Substring, minLen: Int = 3) -> UInt64? {
+        let count = slice.utf8.count
+        guard (minLen...19).contains(count) else { return nil }
+        var packed: UInt64 = 0
+        for byte in slice.utf8 {
+            let d: UInt64
+            switch byte {
+            case 97...99: d = 0    // a b c
+            case 100...102: d = 1  // d e f
+            case 103...105: d = 2  // g h i
+            case 106...108: d = 3  // j k l
+            case 109...111: d = 4  // m n o
+            case 112...115: d = 5  // p q r s
+            case 116...118: d = 6  // t u v
+            case 119...122: d = 7  // w x y z
+            default: return nil
+            }
+            packed = (packed << 3) | d
+        }
+        return (UInt64(count) << 57) | packed
+    }
+
+    /// Fast byte-level ASCII prefix check for pinyin/digit matching (bypasses Unicode NFC normalization).
+    @inline(__always)
+    private static func utf8StartsWith(_ haystack: Substring.UTF8View, _ needle: String.UTF8View) -> Substring.UTF8View.Index? {
+        var hIdx = haystack.startIndex
+        let hEnd = haystack.endIndex
+        for b in needle {
+            if hIdx == hEnd || haystack[hIdx] != b { return nil }
+            haystack.formIndex(after: &hIdx)
+        }
+        return hIdx
+    }
+
+    /// Resolves exact per-character `Letter` readings for up to 4 char IDs so their concatenated T9 digits
+    /// match `targetDigits` byte-for-byte without allocating an intermediate `[Int]` array.
+    private func matchLetters(
+        _ id0: Int, _ id1: Int, _ id2: Int, _ id3: Int,
+        count: Int,
+        targetDigits: Substring
+    ) -> [Letter]? {
         var resolved: [Letter] = []
-        resolved.reserveCapacity(ids.count)
-        func dfs(_ idx: Int, _ remaining: Substring) -> Bool {
-            if idx == ids.count { return remaining.isEmpty }
-            guard let readingMap = byIDAndDigits[ids[idx]] else { return false }
-            let remainingChars = ids.count - idx - 1
-            for (d, letter) in readingMap {
-                guard !d.isEmpty, remaining.count - d.count >= remainingChars,
-                      remaining.hasPrefix(d) else { continue }
+        resolved.reserveCapacity(count)
+        let utf8 = targetDigits.utf8
+        @inline(__always)
+        func charID(_ i: Int) -> Int {
+            switch i {
+            case 0: return id0
+            case 1: return id1
+            case 2: return id2
+            default: return id3
+            }
+        }
+        func dfs(_ idx: Int, _ start: Substring.UTF8View.Index, _ remBytes: Int) -> Bool {
+            if idx == count { return remBytes == 0 }
+            let readings = byIDAndDigits[charID(idx)]
+            guard !readings.isEmpty else { return false }
+            let remainingChars = count - idx - 1
+            for (d, letter) in readings {
+                let dLen = d.utf8.count
+                guard dLen > 0, remBytes - dLen >= remainingChars,
+                      let nextStart = Self.utf8StartsWith(utf8[start...], d.utf8) else { continue }
                 resolved.append(letter)
-                if dfs(idx + 1, remaining.dropFirst(d.count)) {
+                if dfs(idx + 1, nextStart, remBytes - dLen) {
                     return true
                 }
                 resolved.removeLast()
             }
             return false
         }
-        return dfs(0, targetDigits) ? resolved : nil
+        return dfs(0, utf8.startIndex, utf8.count) ? resolved : nil
+    }
+
+    private func matchLetters(ids: [Int], targetDigits: Substring) -> [Letter]? {
+        var resolved: [Letter] = []
+        resolved.reserveCapacity(ids.count)
+        let utf8 = targetDigits.utf8
+        func dfs(_ idx: Int, _ start: Substring.UTF8View.Index, _ remBytes: Int) -> Bool {
+            if idx == ids.count { return remBytes == 0 }
+            let readings = byIDAndDigits[ids[idx]]
+            guard !readings.isEmpty else { return false }
+            let remainingChars = ids.count - idx - 1
+            for (d, letter) in readings {
+                let dLen = d.utf8.count
+                guard dLen > 0, remBytes - dLen >= remainingChars,
+                      let nextStart = Self.utf8StartsWith(utf8[start...], d.utf8) else { continue }
+                resolved.append(letter)
+                if dfs(idx + 1, nextStart, remBytes - dLen) {
+                    return true
+                }
+                resolved.removeLast()
+            }
+            return false
+        }
+        return dfs(0, utf8.startIndex, utf8.count) ? resolved : nil
+    }
+
+    /// Resolves exact per-character `Letter` readings for up to 4 char IDs so their concatenated exact pinyin
+    /// matches `targetPinyin` byte-for-byte without allocating intermediate strings or `[Int]` arrays.
+    private func matchExactPinyin(
+        _ id0: Int, _ id1: Int, _ id2: Int, _ id3: Int,
+        count: Int,
+        targetPinyin: Substring
+    ) -> [Letter]? {
+        var resolved: [Letter] = []
+        resolved.reserveCapacity(count)
+        let utf8 = targetPinyin.utf8
+        @inline(__always)
+        func charID(_ i: Int) -> Int {
+            switch i {
+            case 0: return id0
+            case 1: return id1
+            case 2: return id2
+            default: return id3
+            }
+        }
+        func dfs(_ idx: Int, _ start: Substring.UTF8View.Index, _ remBytes: Int) -> Bool {
+            if idx == count { return remBytes == 0 }
+            let readings = byIDAllPinyins[charID(idx)]
+            guard !readings.isEmpty else { return false }
+            let remainingChars = count - idx - 1
+            for letter in readings {
+                let pyUTF8 = letter.pinyin.utf8
+                let pyLen = pyUTF8.count
+                guard pyLen > 0, remBytes - pyLen >= remainingChars,
+                      let nextStart = Self.utf8StartsWith(utf8[start...], pyUTF8) else { continue }
+                resolved.append(letter)
+                if dfs(idx + 1, nextStart, remBytes - pyLen) {
+                    return true
+                }
+                resolved.removeLast()
+            }
+            return false
+        }
+        return dfs(0, utf8.startIndex, utf8.count) ? resolved : nil
+    }
+
+    /// Binary-searches the mmap'd T9C3 word-lattice index for multi-character words matching `digitKey`,
+    /// scanning the full T9 collision bucket and returning only words whose exact pinyin matches `exactPinyin`.
+    /// Prevents 26-key exact words from being truncated by unrelated T9 homographs.
+    internal func lookupExactPinyinWordLattice(
+        _ digitKey: UInt64,
+        exactPinyin: Substring,
+        in words: UnsafeBufferPointer<UInt64>,
+        limit: Int = 12
+    ) -> [(letters: [Letter], tier: Int)] {
+        guard latticeCount > 0, let base = words.baseAddress else { return [] }
+        let start = latticeStartU64
+        var low = 0, high = latticeCount
+        while low < high {
+            let mid = (low &+ high) >> 1
+            if base[start &+ (mid &* 2)] < digitKey {
+                low = mid &+ 1
+            } else {
+                high = mid
+            }
+        }
+        var results: [(letters: [Letter], tier: Int)] = []
+        results.reserveCapacity(min(limit, 8))
+        var idx = low
+        while idx < latticeCount && results.count < limit {
+            let entryOff = start &+ (idx &* 2)
+            guard base[entryOff] == digitKey else { break }
+            let payload = base[entryOff &+ 1]
+            let tier = Int(payload & 0xFF)
+            let charCount = Int((payload >> 8) & 0xFF)
+            if (2...4).contains(charCount) {
+                let key = payload >> 16
+                let id0: Int, id1: Int, id2: Int, id3: Int
+                switch charCount {
+                case 2:
+                    id0 = Int((key >> 12) & 0xFFF)
+                    id1 = Int(key & 0xFFF)
+                    id2 = 0; id3 = 0
+                case 3:
+                    id0 = Int((key >> 24) & 0xFFF)
+                    id1 = Int((key >> 12) & 0xFFF)
+                    id2 = Int(key & 0xFFF)
+                    id3 = 0
+                default:
+                    id0 = Int((key >> 36) & 0xFFF)
+                    id1 = Int((key >> 24) & 0xFFF)
+                    id2 = Int((key >> 12) & 0xFFF)
+                    id3 = Int(key & 0xFFF)
+                }
+                if let letters = matchExactPinyin(id0, id1, id2, id3, count: charCount, targetPinyin: exactPinyin) {
+                    results.append((letters, tier))
+                }
+            }
+            idx &+= 1
+        }
+        return results
     }
 
     /// Binary-searches the mmap'd T9C3 word-lattice index for multi-character words matching `digitKey`.
@@ -1090,12 +1696,13 @@ internal struct T9SentenceDecoder {
         in words: UnsafeBufferPointer<UInt64>,
         limit: Int = 6
     ) -> [(letters: [Letter], tier: Int)] {
-        guard latticeCount > 0 else { return [] }
+        guard latticeCount > 0, let base = words.baseAddress else { return [] }
+        let start = latticeStartU64
         var low = 0, high = latticeCount
         while low < high {
-            let mid = (low + high) / 2
-            if words[latticeStartU64 + mid * 2] < digitKey {
-                low = mid + 1
+            let mid = (low &+ high) >> 1
+            if base[start &+ (mid &* 2)] < digitKey {
+                low = mid &+ 1
             } else {
                 high = mid
             }
@@ -1103,25 +1710,159 @@ internal struct T9SentenceDecoder {
         var results: [(letters: [Letter], tier: Int)] = []
         var idx = low
         while idx < latticeCount && results.count < limit {
-            let base = latticeStartU64 + idx * 2
-            guard words[base] == digitKey else { break }
-            let payload = words[base + 1]
+            let entryOff = start &+ (idx &* 2)
+            guard base[entryOff] == digitKey else { break }
+            let payload = base[entryOff &+ 1]
             let tier = Int(payload & 0xFF)
             let charCount = Int((payload >> 8) & 0xFF)
             if (2...4).contains(charCount) {
-                var key = payload >> 16
-                var ids = Array(repeating: 0, count: charCount)
-                for pos in stride(from: charCount - 1, through: 0, by: -1) {
-                    ids[pos] = Int(key & 0xFFF)
-                    key >>= 12
+                let key = payload >> 16
+                let id0: Int, id1: Int, id2: Int, id3: Int
+                switch charCount {
+                case 2:
+                    id0 = Int((key >> 12) & 0xFFF)
+                    id1 = Int(key & 0xFFF)
+                    id2 = 0; id3 = 0
+                case 3:
+                    id0 = Int((key >> 24) & 0xFFF)
+                    id1 = Int((key >> 12) & 0xFFF)
+                    id2 = Int(key & 0xFFF)
+                    id3 = 0
+                default:
+                    id0 = Int((key >> 36) & 0xFFF)
+                    id1 = Int((key >> 24) & 0xFFF)
+                    id2 = Int((key >> 12) & 0xFFF)
+                    id3 = Int(key & 0xFFF)
                 }
-                if let letters = matchLetters(ids: ids, targetDigits: digitsSlice) {
+                if let letters = matchLetters(id0, id1, id2, id3, count: charCount, targetDigits: digitsSlice) {
                     results.append((letters, tier))
                 }
             }
-            idx += 1
+            idx &+= 1
         }
         return results
+    }
+
+    /// Decodes a packed T9 lattice key back into its ASCII digit string (`2-9`).
+    internal static func decodeDigitKey(_ key: UInt64) -> String {
+        let count = Int(key >> 57)
+        guard (1...19).contains(count) else { return "" }
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(count)
+        for k in 0..<count {
+            let shift = (count - 1 - k) * 3
+            let d = UInt8((key >> shift) & 0x7)
+            bytes.append(50 &+ d) // '2'...'9'
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// Word-level trailing-prefix completion lookup against the mmap'd T9C3 word-lattice index.
+    /// Searches strictly longer keys (`prefixLen + 1 ... min(19, prefixLen + 4)`) that start with
+    /// `prefixDigits`, used for word-level completion without letting trailing prefixes hijack
+    /// exact full-syllable sentence decoding.
+    internal func lookupWordLatticePrefix(
+        prefixDigits: Substring,
+        in words: UnsafeBufferPointer<UInt64>,
+        minTier: Int = 5,
+        limit: Int = 6
+    ) -> [(letters: [Letter], tier: Int, fullDigitLength: Int)] {
+        let prefixLen = prefixDigits.utf8.count
+        guard latticeCount > 0, let base = words.baseAddress,
+              (3...15).contains(prefixLen), limit > 0 else { return [] }
+        var prefixPacked: UInt64 = 0
+        for byte in prefixDigits.utf8 {
+            guard byte >= 50 && byte <= 57 else { return [] }
+            prefixPacked = (prefixPacked << 3) | UInt64(byte - 50)
+        }
+        let start = latticeStartU64
+        let maxTargetLen = min(19, prefixLen + 4)
+        var candidates: [(letters: [Letter], tier: Int, fullDigitLength: Int)] = []
+        candidates.reserveCapacity(limit * 2)
+        var seen = Set<String>()
+
+        for targetLen in (prefixLen + 1)...maxTargetLen {
+            let shift = (targetLen - prefixLen) * 3
+            let lowKey = (UInt64(targetLen) << 57) | (prefixPacked << shift)
+            let highKey = (UInt64(targetLen) << 57) | ((prefixPacked &+ 1) << shift)
+            var low = 0, high = latticeCount
+            while low < high {
+                let mid = (low &+ high) >> 1
+                if base[start &+ (mid &* 2)] < lowKey {
+                    low = mid &+ 1
+                } else {
+                    high = mid
+                }
+            }
+            var idx = low
+            var scanned = 0
+            while idx < latticeCount && scanned < 64 {
+                let entryOff = start &+ (idx &* 2)
+                let entryKey = base[entryOff]
+                guard entryKey < highKey else { break }
+                scanned += 1
+                let payload = base[entryOff &+ 1]
+                let tier = Int(payload & 0xFF)
+                let charCount = Int((payload >> 8) & 0xFF)
+                if tier >= minTier, (2...4).contains(charCount) {
+                    let key = payload >> 16
+                    let id0: Int, id1: Int, id2: Int, id3: Int
+                    switch charCount {
+                    case 2:
+                        id0 = Int((key >> 12) & 0xFFF)
+                        id1 = Int(key & 0xFFF)
+                        id2 = 0; id3 = 0
+                    case 3:
+                        id0 = Int((key >> 24) & 0xFFF)
+                        id1 = Int((key >> 12) & 0xFFF)
+                        id2 = Int(key & 0xFFF)
+                        id3 = 0
+                    default:
+                        id0 = Int((key >> 36) & 0xFFF)
+                        id1 = Int((key >> 24) & 0xFFF)
+                        id2 = Int((key >> 12) & 0xFFF)
+                        id3 = Int(key & 0xFFF)
+                    }
+                    let fullDigits = Self.decodeDigitKey(entryKey)
+                    if let letters = matchLetters(id0, id1, id2, id3, count: charCount, targetDigits: fullDigits[...]) {
+                        let text = String(letters.map(\.char))
+                        if seen.insert(text).inserted {
+                            candidates.append((letters, tier, targetLen))
+                        }
+                    }
+                }
+                idx &+= 1
+            }
+        }
+        candidates.sort { a, b in
+            if a.tier != b.tier { return a.tier > b.tier }
+            return a.fullDigitLength < b.fullDigitLength
+        }
+        if candidates.count > limit {
+            candidates.removeSubrange(limit..<candidates.count)
+        }
+        return candidates
+    }
+    /// characters outside `Mandarin.t9`'s 4,093-char table via sentinel `id = 0`.
+    internal func resolveExtLexiconLetters(word: String, syllables: [String]) -> (letters: [Letter], wordKey: UInt64)? {
+        guard word.count == syllables.count, !syllables.isEmpty else { return nil }
+        var letters: [Letter] = []
+        letters.reserveCapacity(syllables.count)
+        var allInMain = true
+        for (ch, syl) in zip(word, syllables) {
+            if let primary = byChar[ch] {
+                if let exact = byIDAllPinyins[primary.id].first(where: { $0.pinyin == syl }) {
+                    letters.append(exact)
+                } else {
+                    letters.append(Letter(id: primary.id, char: ch, pinyin: syl, prior: primary.prior, isRareReading: false))
+                }
+            } else {
+                allInMain = false
+                letters.append(Letter(id: 0, char: ch, pinyin: syl, prior: -46, isRareReading: false))
+            }
+        }
+        let wKey: UInt64 = allInMain ? Self.packWordKey(letters) : 0
+        return (letters, wKey)
     }
 
     internal func buildWordEdges(
@@ -1144,6 +1885,9 @@ internal struct T9SentenceDecoder {
             personalVersion: personalVersion
         )
 
+        let extLex = ModernExtLexicon.shared
+        var seenHashes: [UInt64] = []
+        seenHashes.reserveCapacity(36)
         var node = locks.count
         for chunk in digits.split(separator: "'") {
             let indices = Array(chunk.indices)
@@ -1151,7 +1895,8 @@ internal struct T9SentenceDecoder {
             let reusableShared = reusable?.sharedDigitsCount ?? 0
             let reusableEndNode = node + reusableShared
             for localStart in 0..<chunkLen {
-                let maxSpan = min(19, chunkLen - localStart)
+                let maxLatticeSpan = min(19, chunkLen - localStart)
+                let maxSpan = extLex != nil ? min(28, chunkLen - localStart) : maxLatticeSpan
                 guard maxSpan >= 3 else { continue }
                 var startSpan = 3
                 if let cached = reusable, localStart < reusableShared,
@@ -1172,17 +1917,74 @@ internal struct T9SentenceDecoder {
                     let startIdx = indices[localStart]
                     let endIdx = localStart + span < chunkLen ? indices[localStart + span] : chunk.endIndex
                     let slice = chunk[startIdx..<endIdx]
-                    var seenWords = Set<String>()
-                    if latticeCount > 0, let key = Self.encodeDigitKey(slice) {
-                        let matches = lookupWordLattice(key, digitsSlice: slice, in: words, limit: 6)
-                        for match in matches {
-                            let wKey = Self.packWordKey(match.letters)
-                            if hasPersonalWords {
-                                seenWords.insert(String(match.letters.map(\.char)))
+                    seenHashes.removeAll(keepingCapacity: true)
+                    if let extLex, extLex.isFullPrimary {
+                        // Unified uncapped primary mmap lexicon (Shui::ExtLex/3): bypasses Mandarin.t9's
+                        // 18-word per-T9-key truncation and returns words pre-sorted by 16-bit freq16.
+                        let t9Limit = span <= 8 ? 36 : 24
+                        let extHits = extLex.lookupT9(slice, limit: t9Limit)
+                        var addedTwoChar = 0
+                        for entry in extHits {
+                            let isTwoChar = entry.syllables.count == 2
+                            let minTier = isTwoChar ? (addedTwoChar < 18 ? 4 : 5) : 3
+                            guard entry.tier >= minTier else { continue }
+                            let h = Self.hashString(entry.word)
+                            guard !seenHashes.contains(h),
+                                  let resolved = resolveExtLexiconLetters(word: entry.word, syllables: entry.syllables) else {
+                                continue
                             }
+                            seenHashes.append(h)
+                            if isTwoChar { addedTwoChar += 1 }
                             wordGraph[node + localStart].append(
-                                WordEdge(end: endNode, letters: match.letters, tier: match.tier, wordKey: wKey)
+                                WordEdge(
+                                    end: endNode,
+                                    letters: resolved.letters,
+                                    tier: entry.tier,
+                                    wordKey: resolved.wordKey,
+                                    freq16: entry.freq16
+                                )
                             )
+                        }
+                    } else {
+                        var primaryMatchCount = 0
+                        if span <= maxLatticeSpan, latticeCount > 0, let key = Self.encodeDigitKey(slice) {
+                            let latticeLimit = span <= 8 ? 28 : 20
+                            let matches = lookupWordLattice(key, digitsSlice: slice, in: words, limit: latticeLimit)
+                            primaryMatchCount = matches.count
+                            let needHashDedup = hasPersonalWords || (extLex != nil && (span >= 4 || primaryMatchCount < 6))
+                            for match in matches {
+                                let wKey = Self.packWordKey(match.letters)
+                                if needHashDedup {
+                                    seenHashes.append(Self.hashLetters(match.letters))
+                                }
+                                wordGraph[node + localStart].append(
+                                    WordEdge(end: endNode, letters: match.letters, tier: match.tier, wordKey: wKey)
+                                )
+                            }
+                        }
+                        // Legacy v2 supplement path when ExtLex is not a full primary lexicon.
+                        if let extLex, (span >= 4 || primaryMatchCount < 6) {
+                            let extHits = extLex.lookupT9(slice, limit: 4)
+                            let minTwoCharTier = primaryMatchCount < 4 ? 5 : 6
+                            for entry in extHits {
+                                let minTier = entry.syllables.count >= 3 ? 4 : minTwoCharTier
+                                guard entry.tier >= minTier else { continue }
+                                let h = Self.hashString(entry.word)
+                                guard !seenHashes.contains(h),
+                                      let resolved = resolveExtLexiconLetters(word: entry.word, syllables: entry.syllables) else {
+                                    continue
+                                }
+                                seenHashes.append(h)
+                                wordGraph[node + localStart].append(
+                                    WordEdge(
+                                        end: endNode,
+                                        letters: resolved.letters,
+                                        tier: entry.tier,
+                                        wordKey: resolved.wordKey,
+                                        freq16: entry.freq16
+                                    )
+                                )
+                            }
                         }
                     }
                     // Dynamically inject user-learned 2..5 char words (names, slang, custom phrases)
@@ -1190,12 +1992,13 @@ internal struct T9SentenceDecoder {
                     if hasPersonalWords, let learned = freqSnapshot?.learnedWordEdges(forDigits: String(slice)),
                        !learned.isEmpty {
                         for entry in learned {
-                            guard !seenWords.contains(entry.text) else { continue }
+                            let h = Self.hashString(entry.text)
+                            guard !seenHashes.contains(h) else { continue }
                             let ids = entry.text.compactMap { byChar[$0]?.id }
                             guard ids.count == entry.text.count,
                                   let letters = matchLetters(ids: ids, targetDigits: slice) else { continue }
                             let wKey = Self.packWordKey(letters)
-                            seenWords.insert(entry.text)
+                            seenHashes.append(h)
                             wordGraph[node + localStart].append(
                                 WordEdge(end: endNode, letters: letters, tier: 11, wordKey: wKey)
                             )
@@ -1219,6 +2022,35 @@ internal struct T9SentenceDecoder {
         return data.withUnsafeBytes { bytes in
             phraseTier(key, in: bytes.bindMemory(to: UInt64.self))
         }
+    }
+
+    /// Fraction of characters in `text` covered by known 2..4-char dictionary words (`tier >= 4`).
+    func wordCoverageRatio(of text: String) -> Double {
+        let chars = Array(text)
+        let n = chars.count
+        guard n >= 2 else { return 0.0 }
+        var covered = 0
+        var i = 0
+        while i < n {
+            var matched = 0
+            let maxLen = min(4, n - i)
+            if maxLen >= 2 {
+                for len in stride(from: maxLen, through: 2, by: -1) {
+                    let sub = String(chars[i..<(i + len)])
+                    if phraseTier(sub) >= 4 {
+                        matched = len
+                        break
+                    }
+                }
+            }
+            if matched > 0 {
+                covered += matched
+                i += matched
+            } else {
+                i += 1
+            }
+        }
+        return Double(covered) / Double(n)
     }
 
     struct SentenceFinalParticleRule {
@@ -1416,34 +2248,102 @@ internal struct T9SentenceDecoder {
         }
     }
 
+    @inline(__always)
+    private static func hashLetters(_ letters: [Letter]) -> UInt64 {
+        var h: UInt64 = 14695981039346656037
+        for l in letters {
+            for scalar in l.char.unicodeScalars {
+                h ^= UInt64(scalar.value)
+                h &*= 1099511628211
+            }
+        }
+        return h
+    }
+
+    @inline(__always)
+    private static func hashString(_ s: String) -> UInt64 {
+        var h: UInt64 = 14695981039346656037
+        for scalar in s.unicodeScalars {
+            h ^= UInt64(scalar.value)
+            h &*= 1099511628211
+        }
+        return h
+    }
+
+    private static let chineseNumeralSuffixes: Set<Character> = Set("一二两三四五六七八九十百千万亿几第半每")
+
+    private static let numericMeasureChars: Set<Character> = Set(
+        "个项笔次件条本张台辆套份名位人年月日天号点分秒元块毛角米斤克岁楼层巷版期集步倍折成比家间座栋架艘棵朵只头匹群排行列组批轮场局届回遍趟番度级档类种款样篇首句段章节页碗杯瓶盒袋包箱吨寸尺里亩户所站路线"
+    )
+
+    private static let numericMeasureTwoCharWords: Set<String> = [
+        "小时", "分钟", "块钱", "平米", "公里", "厘米", "毫米", "公斤", "千克",
+        "万元", "亿元", "个人", "周年", "季度", "月份", "年代", "世纪", "字节",
+    ]
+
+    /// Context-aware bonus for measure words / units immediately following a numeric prefix
+    /// (e.g. `3` + `个`/`项`/`笔`/`比`, `216` + `巷`, `第2` + `版`).
+    internal static func numericMeasureBonus(forLeadingChar ch: Character, twoCharWord: String? = nil) -> Int {
+        if let twoCharWord, numericMeasureTwoCharWords.contains(twoCharWord) {
+            return 26
+        }
+        if numericMeasureChars.contains(ch) {
+            return 22
+        }
+        return 0
+    }
+
     struct Context {
         let older: Int
         let last: Int
         let letters: [Letter]
+        let afterNumericPrefix: Bool
 
-        static let sentenceStart = Context(older: 0, last: 1, letters: [])
+        init(older: Int, last: Int, letters: [Letter], afterNumericPrefix: Bool = false) {
+            self.older = older
+            self.last = last
+            self.letters = letters
+            self.afterNumericPrefix = afterNumericPrefix
+        }
+
+        static let sentenceStart = Context(older: 0, last: 1, letters: [], afterNumericPrefix: false)
         var hasPrecedingText: Bool { last != 1 }
     }
 
     func context(from precedingContext: String) -> Context {
         guard !precedingContext.isEmpty else { return .sentenceStart }
+        let trimmed = precedingContext.trimmingCharacters(in: .whitespaces)
+        let afterNumeric: Bool = {
+            guard let lastChar = trimmed.last else { return false }
+            if let scalar = lastChar.unicodeScalars.first, lastChar.unicodeScalars.count == 1 {
+                let v = scalar.value
+                if (48...57).contains(v) || (0xFF10...0xFF19).contains(v) {
+                    return true
+                }
+            }
+            return Self.chineseNumeralSuffixes.contains(lastChar)
+        }()
         var trailing: [Character] = []
         for ch in precedingContext.reversed() {
             guard ch.unicodeScalars.allSatisfy({ $0.properties.isIdeographic }) else { break }
             trailing.append(ch)
             if trailing.count == 4 { break }
         }
-        guard !trailing.isEmpty else { return .sentenceStart }
+        guard !trailing.isEmpty else {
+            return Context(older: 0, last: 1, letters: [], afterNumericPrefix: afterNumeric)
+        }
         var mappedReversed: [Letter] = []
         for ch in trailing {
             guard let letter = byChar[ch] else { break }
             mappedReversed.append(letter)
         }
-        guard !mappedReversed.isEmpty else { return .sentenceStart }
+        guard !mappedReversed.isEmpty else {
+            return Context(older: 0, last: 1, letters: [], afterNumericPrefix: afterNumeric)
+        }
         let letters = Array(mappedReversed.reversed())
         let last = letters[letters.count - 1].id
         let older = letters.count >= 2 ? letters[letters.count - 2].id : 0
-        return Context(older: older, last: last, letters: letters)
+        return Context(older: older, last: last, letters: letters, afterNumericPrefix: afterNumeric)
     }
 
     /// Word-lattice bonus when the newly appended character completes a known 3–5 char dictionary word.
@@ -1500,26 +2400,56 @@ internal struct T9SentenceDecoder {
         let choices: [Letter]
         let penalty: Int
         let isInitial: Bool
+        var editDelta: Int = 0
+        var syllableCount: Int = 1
     }
 
-    internal func edges(locks: [T9LockedSegment], digits: String, allowInitials: Bool = false, exactPinyin: Bool = false) -> [[Edge]] {
+    /// Scales per-edge candidate quota proportionally to homophone-syllable ambiguity (1x / 1.5x / 2x / 3x)
+    /// in T9 mode so high-ambiguity spans (e.g. `7426` = piao/qian/shan/qiao/...) do not crowd out
+    /// secondary syllables before Viterbi decoding.
+    @inline(__always)
+    internal static func expandedChoiceLimit(base: Int, edge: Edge, exactPinyinMode: Bool) -> Int {
+        guard !exactPinyinMode, !edge.isInitial, edge.syllableCount >= 2 else {
+            return min(base, edge.choices.count)
+        }
+        let scaled: Int
+        switch edge.syllableCount {
+        case 2: scaled = (base * 3) / 2
+        case 3: scaled = base * 2
+        default: scaled = base * 3
+        }
+        return min(scaled, edge.choices.count)
+    }
+
+    internal func edges(
+        locks: [T9LockedSegment],
+        digits: String,
+        allowInitials: Bool = false,
+        trailingInitialOnly: Bool = false,
+        exactPinyin: Bool = false
+    ) -> [[Edge]] {
         var graph = [[Edge]]()
         for lock in locks {
             guard let choices = byPinyin[lock.pinyin] else { return [] }
-            graph.append([Edge(end: graph.count + 1, choices: choices, penalty: 0, isInitial: false)])
+            graph.append([Edge(end: graph.count + 1, choices: choices, penalty: 0, isInitial: false, syllableCount: 1)])
         }
-        for chunk in digits.split(separator: "'") {
+        let chunks = digits.split(separator: "'")
+        for (chunkIdx, chunk) in chunks.enumerated() {
+            let isLastChunk = (chunkIdx == chunks.count - 1)
+            let lastCharIndex = chunk.isEmpty ? chunk.endIndex : chunk.index(before: chunk.endIndex)
             for i in chunk.indices {
                 var edges = [Edge]()
                 let tail = chunk[i...]
                 for length in 1...min(6, tail.count) {
                     let key = String(tail.prefix(length))
                     if let choices = exactPinyin ? byPinyin[key] : byDigits[key] {
-                        edges.append(Edge(end: graph.count + length, choices: choices, penalty: 0, isInitial: false))
+                        let sylCount = exactPinyin ? 1 : (digitSyllableCount[key] ?? 1)
+                        edges.append(Edge(end: graph.count + length, choices: choices, penalty: 0, isInitial: false, syllableCount: sylCount))
                     }
                 }
-                if allowInitials, let digit = tail.first, let initials = byInitialDigit[digit] {
-                    edges.append(Edge(end: graph.count + 1, choices: initials, penalty: tuning.initialPenalty, isInitial: true))
+                let canAddInitial = allowInitials && (!trailingInitialOnly || (isLastChunk && i == lastCharIndex))
+                if canAddInitial, let digit = tail.first, let initials = byInitialDigit[digit] {
+                    edges.append(Edge(end: graph.count + 1, choices: initials, penalty: tuning.initialPenalty, isInitial: true, syllableCount: 1))
                 }
                 graph.append(edges)
             }
@@ -1533,17 +2463,32 @@ internal struct T9SentenceDecoder {
 
     // All scores use eighths of a log unit. A bucket contains (older character,
     // next character, signed adjustment) sorted by the first two fields.
-    private func transition(_ table: UnsafeBufferPointer<UInt32>, _ older: Int, _ prev: Int, _ next: Int) -> Int {
-        let key = UInt32(older << 12 | next)
-        var low = records + offsets[prev]
-        let end = records + offsets[prev + 1]
+    @inline(__always)
+    internal func transition(_ table: UnsafeBufferPointer<UInt32>, _ older: Int, _ prev: Int, _ next: Int) -> Int {
+        guard prev > 0 && prev < 4096 && next > 0 && next < 4096 && older >= 0 && older < 4096,
+              let base = table.baseAddress else {
+            return older != 0 ? 0 : (next == 2 ? -26 : -7)
+        }
+        let key = UInt32((older << 12) | next)
+        var low: Int
+        let end: Int
+        if older == 0 {
+            low = records &+ offsets[prev]
+            end = records &+ bigramEndOffsets[prev]
+        } else {
+            low = records &+ bigramEndOffsets[prev]
+            end = records &+ offsets[prev &+ 1]
+        }
         var high = end
         while low < high {
-            let mid = (low + high) / 2
-            if table[mid] >> 8 < key { low = mid + 1 } else { high = mid }
+            let mid = (low &+ high) >> 1
+            if (base[mid] >> 8) < key { low = mid &+ 1 } else { high = mid }
         }
-        if low < end && table[low] >> 8 == key {
-            return Int(Int8(truncatingIfNeeded: table[low]))
+        if low < end {
+            let entry = base[low]
+            if (entry >> 8) == key {
+                return Int(Int8(truncatingIfNeeded: entry))
+            }
         }
         return older != 0 ? 0 : (next == 2 ? -26 : -7)
     }
@@ -1555,6 +2500,7 @@ internal struct T9SentenceDecoder {
         var last = 1 // start of sentence
         var lastWordKey: UInt64 = 0
         var initialCount = 0
+        var editCount = 0
         var totalPenalty = 0
         var letters = [Letter]()
     }
@@ -1567,58 +2513,117 @@ internal struct T9SentenceDecoder {
         table: UnsafeBufferPointer<UInt32>,
         choiceLimit: Int,
         budgetLimit: Int = 80_000,
+        stopAt: Int = 1,
         isCancelled: () -> Bool = { false }
     ) -> ([[Int: Int]], [Int])? {
         let n = graph.count
+        let minLayer = max(1, min(stopAt, n))
+        let hChoiceLimit = min(choiceLimit, 16)
         var hMap = Array(repeating: [Int: Int](), count: n + 1)
         var defaultH = Array(repeating: Int.min / 4, count: n + 1)
         defaultH[n] = -26
 
-        var incoming = Array(repeating: Set<Int>(), count: n + 1)
-        for i in 0..<n {
-            for edge in graph[i] {
-                for letter in edge.choices.prefix(choiceLimit) {
-                    incoming[edge.end].insert(letter.id)
+        // Collect unique incoming char IDs per layer using a flat stamp table (zero Set<Int> hashing).
+        var incoming = Array(repeating: [Int](), count: n + 1)
+        var seenStamp = [Int](repeating: -1, count: 4096)
+        let incomingStart = max(0, minLayer - 6)
+        // First collect edges grouped by end layer via a quick pass over edges.
+        for i in incomingStart..<n {
+            for edge in graph[i] where edge.end >= minLayer {
+                let end = edge.end
+                let cap = Self.expandedChoiceLimit(base: hChoiceLimit, edge: edge, exactPinyinMode: false)
+                if incoming[end].isEmpty {
+                    incoming[end].reserveCapacity(cap * 2)
+                }
+                for idx in 0..<cap {
+                    incoming[end].append(edge.choices[idx].id)
                 }
             }
         }
+        // Deduplicate each layer's incoming IDs in O(k) using seenStamp.
+        for layer in minLayer...n where !incoming[layer].isEmpty {
+            var write = 0
+            let list = incoming[layer]
+            for cid in list where cid < 4096 {
+                if seenStamp[cid] != layer {
+                    seenStamp[cid] = layer
+                    incoming[layer][write] = cid
+                    write += 1
+                }
+            }
+            if write < list.count {
+                incoming[layer].removeSubrange(write..<list.count)
+            }
+        }
+
+        hMap[n].reserveCapacity(incoming[n].count)
         for cid in incoming[n] {
             hMap[n][cid] = transition(table, 0, cid, 2)
         }
 
         var budget = budgetLimit
-        for i in stride(from: n - 1, through: 1, by: -1) {
-            if isCancelled() { return nil }
-            var nextItems = [(base: Int, id: Int)]()
-            for edge in graph[i] {
-                let endMap = hMap[edge.end]
-                let endDefault = defaultH[edge.end]
-                for letter in edge.choices.prefix(choiceLimit) {
-                    let base = letter.prior + tuning.charBonus + edge.penalty + (endMap[letter.id] ?? endDefault)
-                    nextItems.append((base, letter.id))
+        var nextItems = [(base: Int, id: Int)]()
+        nextItems.reserveCapacity(64)
+        let tableBase = table.baseAddress
+        if minLayer <= n - 1 {
+            for i in stride(from: n - 1, through: minLayer, by: -1) {
+                if isCancelled() { return nil }
+                nextItems.removeAll(keepingCapacity: true)
+                for edge in graph[i] {
+                    let endMap = hMap[edge.end]
+                    let endDefault = defaultH[edge.end]
+                    let cap = Self.expandedChoiceLimit(base: hChoiceLimit, edge: edge, exactPinyinMode: false)
+                    for idx in 0..<cap {
+                        let letter = edge.choices[idx]
+                        let base = letter.prior + tuning.charBonus + edge.penalty + (endMap[letter.id] ?? endDefault)
+                        nextItems.append((base, letter.id))
+                    }
                 }
-            }
-            guard !nextItems.isEmpty else { continue }
-            nextItems.sort { $0.base > $1.base }
-            let fallback = nextItems[0].base - 7
-            defaultH[i] = fallback
+                guard !nextItems.isEmpty else { continue }
+                nextItems.sort { $0.base > $1.base }
+                let fallback = nextItems[0].base - 7
+                defaultH[i] = fallback
 
-            var map = [Int: Int]()
-            map.reserveCapacity(incoming[i].count)
-            for prevID in incoming[i] {
-                var best = fallback
-                for item in nextItems {
-                    // Max bigram delta stored in Int8 is 127.
-                    if item.base + 127 <= best { break }
-                    budget -= 1
-                    if budget < 0 { return nil }
-                    if (budget & 255) == 0, isCancelled() { return nil }
-                    let score = item.base + transition(table, 0, prevID, item.id)
-                    if score > best { best = score }
+                var map = [Int: Int]()
+                map.reserveCapacity(incoming[i].count)
+                for prevID in incoming[i] {
+                    var best = fallback
+                    if prevID > 0 && prevID < 4096, let basePtr = tableBase {
+                        let biStart = records &+ offsets[prevID]
+                        let biEnd = records &+ bigramEndOffsets[prevID]
+                        if biStart < biEnd {
+                            for item in nextItems {
+                                // Max bigram delta stored in Int8 is 127.
+                                if item.base &+ 127 <= best { break }
+                                budget &-= 1
+                                if budget < 0 { return nil }
+                                if (budget & 255) == 0, isCancelled() { return nil }
+                                let nextID = item.id
+                                var delta = -7
+                                if nextID > 0 && nextID < 4096 {
+                                    let key = UInt32(nextID)
+                                    var lo = biStart
+                                    var hi = biEnd
+                                    while lo < hi {
+                                        let mid = (lo &+ hi) >> 1
+                                        if (basePtr[mid] >> 8) < key { lo = mid &+ 1 } else { hi = mid }
+                                    }
+                                    if lo < biEnd {
+                                        let entry = basePtr[lo]
+                                        if (entry >> 8) == key {
+                                            delta = Int(Int8(truncatingIfNeeded: entry))
+                                        }
+                                    }
+                                }
+                                let score = item.base &+ delta
+                                if score > best { best = score }
+                            }
+                        }
+                    }
+                    map[prevID] = best
                 }
-                map[prevID] = best
+                hMap[i] = map
             }
-            hMap[i] = map
         }
         return (hMap, defaultH)
     }
@@ -1655,6 +2660,9 @@ internal struct T9SentenceDecoder {
         budgetLimit: Int = 96_000,
         heuristicBudgetLimit: Int = 80_000,
         exactPinyinMode: Bool = false,
+        beamWidthOverride: Int? = nil,
+        decodingProfile: DecodingProfile = .daily,
+        incrementalBeamInfo: (locksKey: String, digits: String, personalVersion: Int)? = nil,
         isCancelled: () -> Bool = { false },
         table: UnsafeBufferPointer<UInt32>,
         words: UnsafeBufferPointer<UInt64>
@@ -1684,7 +2692,8 @@ internal struct T9SentenceDecoder {
             _ fScore: Int,
             lastWordKey: UInt64 = 0,
             isInitial: Bool = false,
-            penalty: Int = 0
+            penalty: Int = 0,
+            editDelta: Int = 0
         ) -> Path {
             Path(
                 fScore: fScore,
@@ -1693,6 +2702,7 @@ internal struct T9SentenceDecoder {
                 last: letter.id,
                 lastWordKey: lastWordKey,
                 initialCount: path.initialCount + (isInitial ? 1 : 0),
+                editCount: path.editCount + editDelta,
                 totalPenalty: path.totalPenalty + penalty,
                 letters: path.letters + [letter]
             )
@@ -1769,95 +2779,401 @@ internal struct T9SentenceDecoder {
         let width: Int
         let effectiveBudget: Int
         let effectiveHeuristicBudget: Int
+        let isSentenceProfile = decodingProfile == .sentence
+        let hasFullGrammar = (activeGrammar != nil && activeGrammar?.isLite == false)
         if exactPinyinMode {
-            if activeGrammar != nil {
-                choiceLimit = graph.count > 48 ? 12 : (graph.count > 24 ? 14 : 18)
-                width = graph.count > 48 ? 8 : (graph.count > 24 ? 10 : 12)
-                effectiveBudget = max(budgetLimit, 240_000)
-                effectiveHeuristicBudget = max(heuristicBudgetLimit, 160_000)
+            if isSentenceProfile || hasFullGrammar {
+                choiceLimit = graph.count > 48 ? 22 : 28
+                width = beamWidthOverride ?? (graph.count > 48 ? 22 : 26)
+                effectiveBudget = max(budgetLimit, 190_000)
+                effectiveHeuristicBudget = max(heuristicBudgetLimit, 110_000)
             } else {
-                choiceLimit = 36
-                width = 20
+                // Keep width & choiceLimit stable across 1..48 letters so incremental 26-key beam
+                // prefix cache is never invalidated mid-sentence at letter 25.
+                choiceLimit = graph.count > 48 ? 18 : 24
+                width = beamWidthOverride ?? (graph.count > 48 ? 16 : 18)
                 effectiveBudget = max(budgetLimit, 120_000)
-                effectiveHeuristicBudget = max(heuristicBudgetLimit, 96_000)
+                effectiveHeuristicBudget = max(heuristicBudgetLimit, 80_000)
             }
-        } else if graph.count <= 28 {
-            choiceLimit = 44
-            width = 24
-            effectiveBudget = budgetLimit
-            effectiveHeuristicBudget = heuristicBudgetLimit
-        } else if graph.count <= 38 {
-            choiceLimit = 32
-            width = 14
-            effectiveBudget = min(budgetLimit, 52_000)
-            effectiveHeuristicBudget = min(heuristicBudgetLimit, 40_000)
+        } else if graph.count <= 48 {
+            // Keep width & choiceLimit stable across 1..48 digits so incremental T9 beam prefix cache
+            // is never invalidated mid-sentence at digit 29.
+            choiceLimit = (isSentenceProfile || hasFullGrammar) ? 28 : 24
+            width = beamWidthOverride ?? ((isSentenceProfile || hasFullGrammar) ? 24 : 18)
+            effectiveBudget = max(budgetLimit, (isSentenceProfile || hasFullGrammar) ? 230_000 : 160_000)
+            effectiveHeuristicBudget = max(heuristicBudgetLimit, (isSentenceProfile || hasFullGrammar) ? 130_000 : 100_000)
         } else {
-            choiceLimit = 24
-            width = 8
-            effectiveBudget = min(budgetLimit, 28_000)
-            effectiveHeuristicBudget = min(heuristicBudgetLimit, 24_000)
+            choiceLimit = (isSentenceProfile || hasFullGrammar) ? 24 : 20
+            width = beamWidthOverride ?? ((isSentenceProfile || hasFullGrammar) ? 20 : 16)
+            effectiveBudget = max(budgetLimit, (isSentenceProfile || hasFullGrammar) ? 250_000 : 180_000)
+            effectiveHeuristicBudget = max(heuristicBudgetLimit, (isSentenceProfile || hasFullGrammar) ? 130_000 : 100_000)
         }
+        let finalBeamWidth = max(width, (isSentenceProfile || hasFullGrammar) ? 36 : (exactPinyinMode ? 32 : 24))
+        // Check incremental Beam prefix snapshot for consecutive T9 and 26-key typing (O(1) tail advance).
+        var resumeAt = 0
+        var restoredLayers: [[Path]]? = nil
+        let beamCacheKey: T9DecodeCache.BeamCacheKey? = {
+            guard let info = incrementalBeamInfo, native.isEmpty else { return nil }
+            let ctxKey = (context.older << 16) ^ context.last ^ (context.afterNumericPrefix ? 0x10000000 : 0)
+            return T9DecodeCache.BeamCacheKey(
+                locksKey: info.locksKey,
+                contextKey: ctxKey,
+                personalVersion: info.personalVersion,
+                width: width,
+                choiceLimit: choiceLimit
+            )
+        }()
+        if let key = beamCacheKey, let info = incrementalBeamInfo,
+           let reusable = cache.reusableBeamPrefix(key: key, digits: info.digits) {
+            let lockedPrefixNodes = graph.count - info.digits.count
+            let backoff = (info.locksKey.hasPrefix("t9fuzzy:") || info.locksKey.hasPrefix("p26f")) ? 8 : 6
+            let candidateResume = lockedPrefixNodes + max(0, reusable.sharedDigitsCount - backoff)
+            if candidateResume > 0 && candidateResume < graph.count && candidateResume < reusable.layers.count {
+                resumeAt = candidateResume
+                restoredLayers = reusable.layers
+            }
+        }
+
         let lookahead = backwardHeuristic(
             graph,
             table: table,
             choiceLimit: choiceLimit,
             budgetLimit: effectiveHeuristicBudget,
+            stopAt: max(1, resumeAt),
             isCancelled: isCancelled
         )
         if isCancelled() { return ([], baseline) }
-        var beams = Array(repeating: [Path](), count: graph.count + 1)
-        beams[0] = [initialPath]
+        // Arena-backed 100% ARC-free POD BeamNode: stores only trivial integer fields (zero String/Character
+        // retain/release during beam shifts & memmove) and references `letterPool` via `letterIdx: Int32`.
+        struct BeamNode {
+            var fScore: Int
+            var score: Int
+            var older: Int
+            var last: Int
+            var lastWordKey: UInt64
+            var initialCount: Int
+            var editCount: Int
+            var totalPenalty: Int
+            var depth: Int
+            var totalChars: Int
+            var c1: Int
+            var c2: Int
+            var c3: Int
+            var c4: Int
+            var prevRare: Bool
+            var textHash: UInt64
+            var parent: Int32 // -1 for root
+            var letterIdx: Int32 // -1 for root sentinel; index into `letterPool`
+        }
+
+        let hasNative = !native.isEmpty
+
+        @inline(__always)
+        func hashExtend(_ h: UInt64, char: Character) -> UInt64 {
+            var x = h
+            for scalar in char.unicodeScalars {
+                x ^= UInt64(scalar.value)
+                x = x &* 0x0000_0100_0000_01B3
+            }
+            return x
+        }
+
+        @inline(__always)
+        func phraseLatticeBonusFast(
+            total: Int,
+            c1: Int,
+            c2: Int,
+            c3: Int,
+            c4: Int,
+            nextID: Int
+        ) -> Int {
+            guard total >= 2 && nextID > 0 && c1 > 0 && c2 > 0 else { return 0 }
+            var best = 0
+            let key2 = (UInt64(c1) << 12) | UInt64(nextID)
+            let key3 = (UInt64(c2) << 24) | key2
+            let tier3 = phraseTier(key3, in: words)
+            if tier3 >= 6 {
+                best = max(best, tier3 - 3)
+            }
+            if total >= 3 && c3 > 0 {
+                let key4 = (UInt64(c3) << 36) | key3
+                let tier4 = phraseTier(key4, in: words)
+                if tier4 >= 4 {
+                    best = max(best, tier4)
+                }
+                if total >= 4 && c4 > 0 {
+                    let key5 = (UInt64(c4) << 48) | key4
+                    let tier5 = phraseTier(key5, in: words)
+                    if tier5 >= 3 {
+                        best = max(best, tier5 + 1)
+                    }
+                }
+            }
+            return best
+        }
+
+        let ctxCount = context.letters.count
+        let initC1 = ctxCount >= 1 ? context.letters[ctxCount - 1].id : 0
+        let initC2 = ctxCount >= 2 ? context.letters[ctxCount - 2].id : 0
+        let initC3 = ctxCount >= 3 ? context.letters[ctxCount - 3].id : 0
+        let initC4 = ctxCount >= 4 ? context.letters[ctxCount - 4].id : 0
+        let rootNode = BeamNode(
+            fScore: 0,
+            score: 0,
+            older: context.older,
+            last: context.last,
+            lastWordKey: contextTrailingWordKey,
+            initialCount: 0,
+            editCount: 0,
+            totalPenalty: 0,
+            depth: 0,
+            totalChars: ctxCount,
+            c1: initC1,
+            c2: initC2,
+            c3: initC3,
+            c4: initC4,
+            prevRare: false,
+            textHash: 0xCBF2_9CE4_8422_2325,
+            parent: -1,
+            letterIdx: -1
+        )
+
+        var arena: [BeamNode] = []
+        arena.reserveCapacity(max(256, (graph.count + 1) * width))
+        var letterPool: [Letter] = []
+        letterPool.reserveCapacity(max(256, graph.count * 24))
+
+        func reconstructPath(_ node: BeamNode) -> Path {
+            var letters: [Letter] = []
+            letters.reserveCapacity(node.depth)
+            var cur = node
+            while cur.parent >= 0 {
+                letters.append(letterPool[Int(cur.letterIdx)])
+                cur = arena[Int(cur.parent)]
+            }
+            letters.reverse()
+            return Path(
+                fScore: node.fScore,
+                score: node.score,
+                older: node.older,
+                last: node.last,
+                lastWordKey: node.lastWordKey,
+                initialCount: node.initialCount,
+                editCount: node.editCount,
+                totalPenalty: node.totalPenalty,
+                letters: letters
+            )
+        }
+
+        func importPath(_ path: Path) -> BeamNode {
+            var cur = rootNode
+            for letter in path.letters {
+                let pIdx = Int32(arena.count)
+                arena.append(cur)
+                let lIdx = Int32(letterPool.count)
+                letterPool.append(letter)
+                cur = BeamNode(
+                    fScore: path.fScore,
+                    score: path.score,
+                    older: cur.last,
+                    last: letter.id,
+                    lastWordKey: path.lastWordKey,
+                    initialCount: path.initialCount,
+                    editCount: path.editCount,
+                    totalPenalty: path.totalPenalty,
+                    depth: cur.depth + 1,
+                    totalChars: cur.totalChars + 1,
+                    c1: letter.id,
+                    c2: cur.c1,
+                    c3: cur.c2,
+                    c4: cur.c3,
+                    prevRare: letter.isRareReading,
+                    textHash: hashExtend(cur.textHash, char: letter.char),
+                    parent: pIdx,
+                    letterIdx: lIdx
+                )
+            }
+            cur.fScore = path.fScore
+            cur.score = path.score
+            cur.older = path.older
+            cur.last = path.last
+            cur.lastWordKey = path.lastWordKey
+            cur.initialCount = path.initialCount
+            cur.editCount = path.editCount
+            cur.totalPenalty = path.totalPenalty
+            return cur
+        }
+
+        func trailingContextStringNode(_ node: BeamNode) -> String {
+            let need = 4
+            var revChars: [Character] = []
+            revChars.reserveCapacity(need)
+            var cur = node
+            while revChars.count < need && cur.parent >= 0 {
+                revChars.append(letterPool[Int(cur.letterIdx)].char)
+                cur = arena[Int(cur.parent)]
+            }
+            if revChars.count < need && !context.letters.isEmpty {
+                var idx = context.letters.count - 1
+                while revChars.count < need && idx >= 0 {
+                    revChars.append(context.letters[idx].char)
+                    idx -= 1
+                }
+            }
+            revChars.reverse()
+            return String(revChars)
+        }
+
+        func trailingWordKeyNode(_ node: BeamNode) -> UInt64 {
+            guard node.depth >= 2 && node.c1 > 0 && node.c2 > 0 else { return 0 }
+            if node.depth >= 4 && node.c3 > 0 && node.c4 > 0 {
+                let k4 = (UInt64(node.c4) << 36) | (UInt64(node.c3) << 24) | (UInt64(node.c2) << 12) | UInt64(node.c1)
+                if phraseTier(k4, in: words) >= 3 { return k4 }
+            }
+            if node.depth >= 3 && node.c3 > 0 {
+                let k3 = (UInt64(node.c3) << 24) | (UInt64(node.c2) << 12) | UInt64(node.c1)
+                if phraseTier(k3, in: words) >= 3 { return k3 }
+            }
+            let k2 = (UInt64(node.c2) << 12) | UInt64(node.c1)
+            if phraseTier(k2, in: words) >= 3 { return k2 }
+            return 0
+        }
+
+        var beams = Array(repeating: [BeamNode](), count: graph.count + 1)
+        let shouldSaveBeamLayers = (beamCacheKey != nil && (incrementalBeamInfo?.digits.count ?? 0) >= 6)
+        var savedLayers = shouldSaveBeamLayers ? Array(repeating: [Path](), count: graph.count + 1) : []
+        if resumeAt > 0, let prevLayers = restoredLayers {
+            let bridgeStart = max(0, resumeAt - 19)
+            for j in bridgeStart...resumeAt {
+                beams[j] = prevLayers[j].map { importPath($0) }
+            }
+            if shouldSaveBeamLayers {
+                for j in 0..<resumeAt {
+                    savedLayers[j] = prevLayers[j]
+                }
+            }
+        } else {
+            beams[0] = [rootNode]
+        }
         // Bound main-thread work for pathological runs of ambiguous digits.
         var budget = effectiveBudget
-        func runBeamLoop(grammarReader: WanxiangGrammar.Reader?) -> Bool {
-            let hasGrammarReader = grammarReader != nil
-            for i in graph.indices where !beams[i].isEmpty {
+        var prevWordKeys: [UInt64] = []
+        prevWordKeys.reserveCapacity(finalBeamWidth)
+        let compoundThresh = tuning.compoundThreshold
+        let compoundBase = compoundThresh - 4
+        let compoundDiv = tuning.compoundDivisor
+        func runBeamLoop() -> Bool {
+            let loopStart = resumeAt > 0 ? max(0, resumeAt - 19) : 0
+            for i in loopStart..<graph.count where !beams[i].isEmpty {
                 if isCancelled() { return false }
-                let beamContexts: [String] = hasGrammarReader
-                    ? beams[i].map { trailingContextString(for: $0) }
-                    : []
+                let isBridgeLayer = (resumeAt > 0 && i < resumeAt)
+                let curLayer = beams[i]
+                if shouldSaveBeamLayers && !isBridgeLayer {
+                    savedLayers[i] = curLayer.map { reconstructPath($0) }
+                }
+                // Materialize surviving layer nodes into arena once so children only store an Int32 parent index.
+                let parentBase = arena.count
+                arena.append(contentsOf: curLayer)
+
                 // 1. Expand single-character edges.
                 for edge in graph[i] {
-                    let limit = min(choiceLimit, edge.choices.count)
-                    budget -= limit * beams[i].count
+                    if isBridgeLayer && edge.end <= resumeAt { continue }
+                    let limit = Self.expandedChoiceLimit(base: choiceLimit, edge: edge, exactPinyinMode: exactPinyinMode)
+                    budget -= limit * curLayer.count
                     guard budget >= 0 else { return false }
                     let endMap = lookahead?.0[edge.end]
                     let endDefault = lookahead?.1[edge.end] ?? 0
                     let edgeReachesEnd = edge.end == graph.count
+                    let targetWidth = edgeReachesEnd ? finalBeamWidth : width
                     var paths = beams[edge.end]
+                    if paths.capacity < targetWidth + 1 {
+                        paths.reserveCapacity(targetWidth + 1)
+                    }
                     for letter in edge.choices.prefix(limit) {
                         let hVal = endMap?[letter.id] ?? endDefault
-                        let isFrequentSingleChar = letter.id <= 802
+                        let isFrequentSingleChar = letter.id > 0 && letter.id <= 802
                         let nextSingleWordKey: UInt64 = isFrequentSingleChar ? UInt64(letter.id) : 0
-                        let letterText = hasGrammarReader ? String(letter.char) : ""
-                        for (beamIdx, path) in beams[i].enumerated() {
-                            let matches = path.letters.count < native.count && native[path.letters.count].id == letter.id
-                            let phraseBonus = phraseLatticeBonus(context: context.letters, prefix: path.letters, nextID: letter.id, words: words)
-                            let stepGain = gain(path, letter.id, rareReading: letter.isRareReading)
-                            // Also dampen outgoing bigram if the previous character was a rare polyphone reading.
-                            let prevRare = path.letters.last?.isRareReading == true
-                            let effectiveGain = (prevRare && stepGain > 0) ? stepGain / 3 : stepGain
-                            // T9C5: word (2..4 char) -> high-frequency 1-char transition (e.g. 预约->了, 签收->了).
-                            let wordToCharBonus = (isFrequentSingleChar && path.lastWordKey > 4095)
-                                ? wordBigramBonus(path.lastWordKey, nextSingleWordKey, in: words)
-                                : 0
-                            let grammarBonus: Int
-                            if let reader = grammarReader {
-                                let gs = reader.score(context: beamContexts[beamIdx], word: letterText, isRear: edgeReachesEnd)
-                                grammarBonus = gs > grammarMissThreshold ? Int((gs + 1.0) * 4.0) : -8
-                            } else {
-                                grammarBonus = 0
-                            }
-                            let score = path.score + letter.prior + tuning.charBonus + edge.penalty
-                                + effectiveGain + phraseBonus + wordToCharBonus + grammarBonus - (matches ? 0 : 1)
-                            let fScore = score + hVal
-                            if paths.count == width && fScore <= paths[width - 1].fScore { continue }
-                            let position = paths.firstIndex { $0.fScore < fScore } ?? paths.count
-                            paths.insert(
-                                append(path, letter, score, fScore, lastWordKey: nextSingleWordKey, isInitial: edge.isInitial, penalty: edge.penalty),
-                                at: position
+                        var letterPoolIdx: Int32 = -1
+                        for (beamIdx, node) in curLayer.enumerated() {
+                            let matches = hasNative && node.depth < native.count && native[node.depth].id == letter.id
+                            let phraseBonus = phraseLatticeBonusFast(
+                                total: node.totalChars,
+                                c1: node.c1,
+                                c2: node.c2,
+                                c3: node.c3,
+                                c4: node.c4,
+                                nextID: letter.id
                             )
-                            if paths.count > width { paths.removeLast() }
+                            let stepGainVal = stepGain(table: table, older: node.older, prev: node.last, next: letter.id, rareReading: letter.isRareReading)
+                            // Also dampen outgoing bigram if the previous character was a rare polyphone reading.
+                            let effectiveGain = (node.prevRare && stepGainVal > 0) ? stepGainVal / 3 : stepGainVal
+                            // T9C5: word (2..4 char) -> high-frequency 1-char transition (e.g. 预约->了, 签收->了).
+                            let wordToCharBonus = (isFrequentSingleChar && node.lastWordKey > 4095)
+                                ? wordBigramBonus(node.lastWordKey, nextSingleWordKey, in: words)
+                                : 0
+                            let measureBonus = (i == 0 && context.afterNumericPrefix)
+                                ? Self.numericMeasureBonus(forLeadingChar: letter.char)
+                                : 0
+                            let score = node.score + letter.prior + tuning.charBonus + edge.penalty
+                                + effectiveGain + phraseBonus + wordToCharBonus + measureBonus - (matches ? 0 : 1)
+                            let fScore = score + hVal
+                            if paths.count == targetWidth && fScore <= paths[targetWidth - 1].fScore { continue }
+                            let nextHash = hashExtend(node.textHash, char: letter.char)
+                            let nextDepth = node.depth + 1
+                            // O(1) deduplication by incremental textHash against identical sequences.
+                            if let dupIdx = paths.firstIndex(where: { $0.textHash == nextHash && $0.depth == nextDepth }) {
+                                if score > paths[dupIdx].score {
+                                    paths.remove(at: dupIdx)
+                                } else {
+                                    continue
+                                }
+                            }
+                            let parentRef = Int32(parentBase + beamIdx)
+                            // At the final layer, cap same-prefix single-char homophone variants
+                            // so diverse sentence stems survive into Pass 2 grammar reranking.
+                            if edgeReachesEnd {
+                                let maxSameParent = exactPinyinMode ? 3 : 4
+                                var sameParentCount = 0
+                                var worstSameParentIdx = -1
+                                for pIdx in paths.indices where paths[pIdx].parent == parentRef {
+                                    sameParentCount += 1
+                                    worstSameParentIdx = pIdx
+                                }
+                                if sameParentCount >= maxSameParent {
+                                    if worstSameParentIdx >= 0 && fScore > paths[worstSameParentIdx].fScore {
+                                        paths.remove(at: worstSameParentIdx)
+                                    } else {
+                                        continue
+                                    }
+                                }
+                            }
+                            if letterPoolIdx < 0 {
+                                letterPoolIdx = Int32(letterPool.count)
+                                letterPool.append(letter)
+                            }
+                            let child = BeamNode(
+                                fScore: fScore,
+                                score: score,
+                                older: node.last,
+                                last: letter.id,
+                                lastWordKey: nextSingleWordKey,
+                                initialCount: node.initialCount + (edge.isInitial ? 1 : 0),
+                                editCount: node.editCount + edge.editDelta,
+                                totalPenalty: node.totalPenalty + edge.penalty,
+                                depth: nextDepth,
+                                totalChars: node.totalChars + 1,
+                                c1: letter.id,
+                                c2: node.c1,
+                                c3: node.c2,
+                                c4: node.c3,
+                                prevRare: letter.isRareReading,
+                                textHash: nextHash,
+                                parent: parentRef,
+                                letterIdx: letterPoolIdx
+                            )
+                            let position = paths.firstIndex { $0.fScore < fScore } ?? paths.count
+                            paths.insert(child, at: position)
+                            if paths.count > targetWidth { paths.removeLast() }
                         }
                     }
                     beams[edge.end] = paths
@@ -1866,75 +3182,240 @@ internal struct T9SentenceDecoder {
                 //    preventing rare-first-character compounds from being pruned by char-level beams and scoring
                 //    1..4 char word-to-word collocations + personal transitions).
                 if i < wordGraph.count && !wordGraph[i].isEmpty {
+                    prevWordKeys.removeAll(keepingCapacity: true)
                     for wEdge in wordGraph[i] {
+                        if isBridgeLayer && wEdge.end <= resumeAt { continue }
                         guard wEdge.end == graph.count || !graph[wEdge.end].isEmpty else { continue }
-                        budget -= beams[i].count
+                        budget -= curLayer.count
                         guard budget >= 0 else { return false }
+                        if prevWordKeys.isEmpty {
+                            for node in curLayer {
+                                var pwk = node.lastWordKey != 0 ? node.lastWordKey : trailingWordKeyNode(node)
+                                if pwk == 0 && node.last > 0 && node.last <= 802 {
+                                    pwk = UInt64(node.last)
+                                }
+                                prevWordKeys.append(pwk)
+                            }
+                        }
+                        let wLetters = wEdge.letters
+                        let wLen = wLetters.count
                         let endMap = lookahead?.0[wEdge.end]
                         let endDefault = lookahead?.1[wEdge.end] ?? 0
+                        let wEdgeHVal = endMap?[wLetters[wLen - 1].id] ?? endDefault
                         let wEdgeReachesEnd = wEdge.end == graph.count
-                        let wordText = (hasPersonalWords || hasPersonalTransitions || hasGrammarReader)
-                            ? String(wEdge.letters.map(\.char))
+                        let targetWordWidth = wEdgeReachesEnd ? finalBeamWidth : width
+                        let wordText = (hasPersonalWords || hasPersonalTransitions)
+                            ? String(wLetters.map(\.char))
                             : ""
                         let userBonus = hasPersonalWords ? personalWordBonus(wordText) : 0
+                        let freqResidual: Int
+                        if wEdge.freq16 > 0 {
+                            let expected = wEdge.tier * 2250 + 17000
+                            freqResidual = max(-2, min(4, (Int(wEdge.freq16) - expected) / 700))
+                        } else {
+                            freqResidual = 0
+                        }
                         let lexicalBonus: Int
                         if exactPinyinMode {
-                            lexicalBonus = (wEdge.tier >= 5 ? (wEdge.tier - 3) * 2 : 0) + userBonus
-                        } else {
-                            lexicalBonus = (wEdge.tier >= 7 ? (wEdge.tier - tuning.lexicalTierBase) : 0) + userBonus
-                        }
-                        var paths = beams[wEdge.end]
-                        for (beamIdx, path) in beams[i].enumerated() {
-                            var prevWordKey = path.lastWordKey != 0
-                                ? path.lastWordKey
-                                : trailingWordKey(in: path.letters, words: words)
-                            if prevWordKey == 0, let lastChar = path.letters.last, lastChar.id <= 802 {
-                                prevWordKey = UInt64(lastChar.id)
+                            let longCohesion: Int
+                            if wLen >= 4 && wEdge.tier >= 5 {
+                                longCohesion = (wLen - 2) * 14
+                            } else if wLen >= 3 && wEdge.tier >= 5 {
+                                longCohesion = (wLen - 2) * 8
+                            } else if wLen >= 3 && wEdge.tier == 4 {
+                                longCohesion = (wLen - 2) * 5
+                            } else {
+                                longCohesion = 0
                             }
-                            let rawBigramBonus = wordBigramBonus(prevWordKey, wEdge.wordKey, in: words)
-                            let bigramBonus = exactPinyinMode ? (rawBigramBonus * 2) : rawBigramBonus
+                            let tierBonus = wEdge.tier >= 5 ? (wEdge.tier - 3) * 2 : (wEdge.tier == 4 ? 2 : 0)
+                            lexicalBonus = tierBonus + freqResidual + longCohesion + userBonus
+                        } else {
+                            let longWordBoost: Int
+                            if wLen >= 4 && wEdge.tier >= 5 {
+                                longWordBoost = (wLen - 2) * 16
+                            } else if wLen >= 3 && wEdge.tier >= 6 {
+                                longWordBoost = (wLen - 2) * 8
+                            } else if wLen >= 3 && wEdge.tier == 5 {
+                                longWordBoost = (wLen - 2) * 7
+                            } else if wLen >= 3 && wEdge.tier == 4 {
+                                longWordBoost = (wLen - 2) * 4
+                            } else {
+                                longWordBoost = 0
+                            }
+                            lexicalBonus = (wEdge.tier >= 6 ? (wEdge.tier - tuning.lexicalTierBase + 1) : 0) + freqResidual + longWordBoost + userBonus
+                        }
+                        let hasExtChar = wLetters.contains { $0.id == 0 }
+                        // Modern high-frequency & 3..6-char domain words (e.g. 花呗, 借呗, 光刻机, 碳中和, 血小板, 认罪认罚)
+                        // may contain characters that are rare in isolation or absent from the legacy Cassotis
+                        // char-bigram table. Floor their per-char prior and internal cohesion by dictionary tier
+                        // so real multi-char compounds beat ad-hoc char+word or 2+2 splits before Pass 2 grammar scoring.
+                        let wordPriorFloor: Int?
+                        if wLen >= 4 && wEdge.tier >= 5 {
+                            wordPriorFloor = max(-68, -74 + min(8, max(0, wEdge.tier - 6) * 2))
+                        } else if wEdge.tier >= 6 {
+                            wordPriorFloor = -74 + min(8, (wEdge.tier - 6) * 2)
+                        } else if wLen >= 3 && wEdge.tier == 5 {
+                            wordPriorFloor = -74
+                        } else {
+                            wordPriorFloor = nil
+                        }
+                        let wordInternalGainFloor: Int
+                        if wLen >= 4 && wEdge.tier >= 5 {
+                            wordInternalGainFloor = 14
+                        } else if wEdge.tier >= 6 {
+                            wordInternalGainFloor = min(14, (wEdge.tier - 5) * 3)
+                        } else if wLen >= 3 && wEdge.tier == 5 {
+                            wordInternalGainFloor = 10
+                        } else {
+                            wordInternalGainFloor = 0
+                        }
+                        let internalFloor: Int = userBonus > 0 ? 24 : (hasExtChar ? 12 : wordInternalGainFloor)
+
+                        // Hoist wEdge-invariant priors & internal transitions ONCE per wEdge (not 24x per beam node!):
+                        // - charIdx == 0: depends on (node.older, node.last) -> computed per node
+                        // - charIdx == 1: bigram(L0, L1) is constant; only trigram(node.last, L0, L1) varies per node
+                        // - charIdx >= 2: both bigram & trigram depend ONLY on wLetters -> constant across all beam nodes!
+                        var staticInternalScore = lexicalBonus + wEdge.penalty
+                        if i == 0 && context.afterNumericPrefix && wLen >= 1 {
+                            let twoChar: String? = wLen == 2 ? String([wLetters[0].char, wLetters[1].char]) : nil
+                            staticInternalScore &+= Self.numericMeasureBonus(forLeadingChar: wLetters[0].char, twoCharWord: twoChar)
+                        }
+                        for idx in 0..<wLen {
+                            let p = wordPriorFloor.map { max(wLetters[idx].prior, $0) } ?? wLetters[idx].prior
+                            staticInternalScore &+= p &+ tuning.charBonus
+                        }
+                        let bi1 = wLen >= 2 ? transition(table, 0, wLetters[0].id, wLetters[1].id) : 0
+                        let bi1Boost = (wLen >= 2 && wLetters[0].id != 1 && bi1 >= compoundThresh)
+                            ? (bi1 - compoundBase) / compoundDiv
+                            : 0
+                        if wLen >= 3 {
+                            for idx in 2..<wLen {
+                                let rawG = stepGain(table: table, older: wLetters[idx - 2].id, prev: wLetters[idx - 1].id, next: wLetters[idx].id, rareReading: false)
+                                staticInternalScore &+= internalFloor > 0 ? max(internalFloor, rawG) : rawG
+                            }
+                        }
+
+                        var paths = beams[wEdge.end]
+                        if paths.capacity < targetWordWidth + 1 {
+                            paths.reserveCapacity(targetWordWidth + 1)
+                        }
+                        var wEdgeLetterBase: Int32 = -1
+                        for (beamIdx, node) in curLayer.enumerated() {
+                            let prevWordKey = prevWordKeys[beamIdx]
+                            let rawBigramBonus = (prevWordKey != 0 && wEdge.wordKey != 0)
+                                ? wordBigramBonus(prevWordKey, wEdge.wordKey, in: words)
+                                : 0
+                            let bigramBonus = exactPinyinMode ? (rawBigramBonus * 2) : ((rawBigramBonus * 3) / 2)
                             let personalTrans: Int
                             if hasPersonalTransitions {
-                                let prevCtxText = hasGrammarReader ? beamContexts[beamIdx] : trailingContextString(for: path)
+                                let prevCtxText = trailingContextStringNode(node)
                                 personalTrans = prevCtxText.isEmpty ? 0 : personalTransitionBonus(prevCtxText, wordText)
                             } else {
                                 personalTrans = 0
                             }
-                            let grammarBonus: Int
-                            if let reader = grammarReader {
-                                let gs = reader.score(context: beamContexts[beamIdx], word: wordText, isRear: wEdgeReachesEnd)
-                                grammarBonus = gs > grammarMissThreshold ? Int((gs + 2.0) * 6.0) : -16
-                            } else {
-                                grammarBonus = 0
+                            // Fast scalar forward pass over wLetters using hoisted staticInternalScore.
+                            var sScore = node.score &+ staticInternalScore &+ bigramBonus &+ personalTrans
+                            // charIdx == 0 transition from (node.older, node.last) -> L0
+                            sScore &+= stepGain(table: table, older: node.older, prev: node.last, next: wLetters[0].id, rareReading: false)
+                            // charIdx == 1 transition from (node.last, L0) -> L1 (bigram hoisted!)
+                            if wLen >= 2 {
+                                let tri1 = node.last == 0 ? 0 : transition(table, node.last, wLetters[0].id, wLetters[1].id)
+                                let rawG1 = bi1 &+ tri1 &+ bi1Boost
+                                sScore &+= internalFloor > 0 ? max(internalFloor, rawG1) : rawG1
                             }
-                            var curr = path
-                            for (charIdx, letter) in wEdge.letters.enumerated() {
-                                let matches = curr.letters.count < native.count && native[curr.letters.count].id == letter.id
-                                let phraseBonus = phraseLatticeBonus(context: context.letters, prefix: curr.letters, nextID: letter.id, words: words)
-                                let rawGain = gain(curr, letter.id, rareReading: letter.isRareReading)
-                                // User-learned personal words (e.g. names/slang) act as cohesive compounds
-                                // so OOV proper names are not drowned out by accidental dictionary collisions.
-                                let stepGain = (userBonus > 0 && charIdx > 0) ? max(24, rawGain) : rawGain
-                                let nextScore = curr.score + letter.prior + tuning.charBonus
-                                    + stepGain + phraseBonus - (matches ? 0 : 1)
-                                curr = append(curr, letter, nextScore, nextScore)
+                            var sTotal = node.totalChars
+                            var sDepth = node.depth
+                            var sc1 = node.c1
+                            var sc2 = node.c2
+                            var sc3 = node.c3
+                            var sc4 = node.c4
+                            var sHash = node.textHash
+                            for letter in wLetters {
+                                let matches = hasNative && sDepth < native.count && native[sDepth].id == letter.id
+                                let phraseBonus = phraseLatticeBonusFast(
+                                    total: sTotal,
+                                    c1: sc1,
+                                    c2: sc2,
+                                    c3: sc3,
+                                    c4: sc4,
+                                    nextID: letter.id
+                                )
+                                sScore &+= phraseBonus &- (matches ? 0 : 1)
+                                sTotal &+= 1
+                                sDepth &+= 1
+                                sc4 = sc3
+                                sc3 = sc2
+                                sc2 = sc1
+                                sc1 = letter.id
+                                sHash = hashExtend(sHash, char: letter.char)
                             }
-                            curr.lastWordKey = wEdge.wordKey
-                            curr.score += lexicalBonus + bigramBonus + personalTrans + grammarBonus
-                            let hVal = endMap?[curr.last] ?? endDefault
-                            curr.fScore = curr.score + hVal
-                            if paths.count == width && curr.fScore <= paths[width - 1].fScore { continue }
-                            // Deduplicate identical letter sequences already produced by char-level edges.
-                            if let dupIdx = paths.firstIndex(where: { sameLetterIDs($0.letters, curr.letters) }) {
-                                if curr.score > paths[dupIdx].score {
+                            let baseWordScore = sScore
+                            let fScore = baseWordScore &+ wEdgeHVal
+                            if paths.count == targetWordWidth && fScore <= paths[targetWordWidth - 1].fScore { continue }
+                            // O(1) deduplication by incremental textHash against identical sequences already produced.
+                            if let dupIdx = paths.firstIndex(where: { $0.textHash == sHash && $0.depth == sDepth }) {
+                                if baseWordScore > paths[dupIdx].score {
                                     paths.remove(at: dupIdx)
                                 } else {
                                     continue
                                 }
                             }
-                            let position = paths.firstIndex { $0.fScore < curr.fScore } ?? paths.count
-                            paths.insert(curr, at: position)
-                            if paths.count > width { paths.removeLast() }
+                            // Only now commit intermediate word letters into the arena.
+                            if wEdgeLetterBase < 0 {
+                                wEdgeLetterBase = Int32(letterPool.count)
+                                letterPool.append(contentsOf: wLetters)
+                            }
+                            var parentIdx = Int32(parentBase + beamIdx)
+                            for charIdx in 0..<(wLen - 1) {
+                                let letter = wLetters[charIdx]
+                                let midNode = BeamNode(
+                                    fScore: baseWordScore,
+                                    score: baseWordScore,
+                                    older: 0,
+                                    last: letter.id,
+                                    lastWordKey: 0,
+                                    initialCount: 0,
+                                    editCount: 0,
+                                    totalPenalty: 0,
+                                    depth: node.depth + charIdx + 1,
+                                    totalChars: node.totalChars + charIdx + 1,
+                                    c1: letter.id,
+                                    c2: 0,
+                                    c3: 0,
+                                    c4: 0,
+                                    prevRare: false,
+                                    textHash: 0,
+                                    parent: parentIdx,
+                                    letterIdx: wEdgeLetterBase + Int32(charIdx)
+                                )
+                                parentIdx = Int32(arena.count)
+                                arena.append(midNode)
+                            }
+                            let lastLetter = wLetters[wLen - 1]
+                            let finalOlder = wLen >= 2 ? wLetters[wLen - 2].id : node.last
+                            let finalNode = BeamNode(
+                                fScore: fScore,
+                                score: baseWordScore,
+                                older: finalOlder,
+                                last: lastLetter.id,
+                                lastWordKey: wEdge.wordKey,
+                                initialCount: node.initialCount + wEdge.initialCount,
+                                editCount: node.editCount + wEdge.editCount,
+                                totalPenalty: node.totalPenalty + wEdge.penalty,
+                                depth: sDepth,
+                                totalChars: sTotal,
+                                c1: sc1,
+                                c2: sc2,
+                                c3: sc3,
+                                c4: sc4,
+                                prevRare: lastLetter.isRareReading,
+                                textHash: sHash,
+                                parent: parentIdx,
+                                letterIdx: wEdgeLetterBase + Int32(wLen - 1)
+                            )
+                            let position = paths.firstIndex { $0.fScore < fScore } ?? paths.count
+                            paths.insert(finalNode, at: position)
+                            if paths.count > targetWordWidth { paths.removeLast() }
                         }
                         beams[wEdge.end] = paths
                     }
@@ -1943,14 +3424,16 @@ internal struct T9SentenceDecoder {
             }
             return true
         }
-        let completed: Bool
-        if let g = activeGrammar {
-            completed = g.withReader { runBeamLoop(grammarReader: $0) }
-        } else {
-            completed = runBeamLoop(grammarReader: nil)
-        }
+        // Pass 1: Blazing-fast Beam Search using compact Mandarin.t9 (zero 366MB mmap lookups in hot loop).
+        let completed = runBeamLoop()
         if !completed { return ([], baseline) }
-        let final = beams[graph.count].map { path -> Path in
+        let finalPathsRaw = beams[graph.count].map { reconstructPath($0) }
+        if shouldSaveBeamLayers, let key = beamCacheKey, let info = incrementalBeamInfo {
+            savedLayers[graph.count] = finalPathsRaw
+            cache.saveBeamLayers(key: key, digits: info.digits, layers: savedLayers)
+        }
+
+        var final = finalPathsRaw.map { path -> Path in
             var result = path
             let particleBonus = nativeEndsInFrequentCompound ? 0 : sentenceFinalParticleBonus(
                 letters: path.letters,
@@ -1961,7 +3444,283 @@ internal struct T9SentenceDecoder {
             result.score += gain(path, 2) + particleBonus
             return result
         }
-        return (final.sorted { $0.score > $1.score }, baseline)
+
+        // Pass 2: Two-Pass WanxiangGrammar N-Best Rerank over surviving complete paths.
+        // - Full 366 MB grammar: applies exact-pinyin collocation scoring and length-normalized T9 scoring.
+        // - Pruned iOS WanxiangLite.gram (`isLite == true`): uses hit-reward / soft-miss calibration so
+        //   pruned entries are treated as neutral (never penalizing rare valid words) while matched
+        //   word-level collocations still boost fluent sentences cleanly.
+        if let g = activeGrammar, final.count > 1,
+           (!g.isLite || exactPinyinMode || (final.first?.letters.count ?? 0) >= 3) {
+            let isLiteGram = g.isLite
+            // Sort Pass 1 paths first so Pass 2 reranks the top survivors
+            // while deduplicating shared prefix lookups against the mmap grammar.
+            final.sort { $0.score > $1.score }
+            let rerankLimit: Int
+            if exactPinyinMode {
+                rerankLimit = min(final.count, (isSentenceProfile || !isLiteGram) ? 28 : 20)
+            } else {
+                rerankLimit = min(final.count, (isSentenceProfile || !isLiteGram) ? 24 : 12)
+            }
+            struct Pass2GramKey: Hashable {
+                let ctx: String
+                let word: String
+                let isRear: Bool
+            }
+            let leadingCtxChars = Array(context.letters.suffix(4).map(\.char))
+            let refLen = Double(final.first?.letters.count ?? 1)
+            g.withReader { maybeReader in
+                guard let reader = maybeReader else { return }
+                var gramCache = [Pass2GramKey: Double]()
+                gramCache.reserveCapacity(rerankLimit * 8)
+                for idx in 0..<rerankLimit {
+                    let pathLetters = final[idx].letters
+                    let n = pathLetters.count
+                    guard n > 0 else { continue }
+                    var gramSum = 0.0
+                    var gramTotal = 0
+                    var pos = 0
+                    var history = leadingCtxChars
+                    while pos < n {
+                        // Greedy longest known dictionary word (2..4 chars) using zero-alloc packed IDs.
+                        var segLen = 1
+                        let maxTry = min(4, n - pos)
+                        if maxTry >= 2 {
+                            for len in stride(from: maxTry, through: 2, by: -1) {
+                                var key: UInt64 = 0
+                                var allValid = true
+                                for j in pos..<(pos + len) {
+                                    let cid = pathLetters[j].id
+                                    if cid <= 0 {
+                                        allValid = false
+                                        break
+                                    }
+                                    key = (key << 12) | UInt64(cid)
+                                }
+                                if allValid && phraseTier(key, in: words) >= 4 {
+                                    segLen = len
+                                    break
+                                }
+                            }
+                        }
+                        let segWord: String
+                        if segLen == 1 {
+                            segWord = String(pathLetters[pos].char)
+                        } else {
+                            var segChars: [Character] = []
+                            segChars.reserveCapacity(segLen)
+                            for j in pos..<(pos + segLen) {
+                                segChars.append(pathLetters[j].char)
+                            }
+                            segWord = String(segChars)
+                        }
+                        let isRear = (pos + segLen == n)
+                        let ctxStr = history.isEmpty ? "" : String(history.suffix(4))
+                        let key = Pass2GramKey(ctx: ctxStr, word: segWord, isRear: isRear)
+                        let gs: Double
+                        if let cachedScore = gramCache[key] {
+                            gs = cachedScore
+                        } else {
+                            let computed = reader.score(context: ctxStr, word: segWord, isRear: isRear)
+                            gramCache[key] = computed
+                            gs = computed
+                        }
+                        if isLiteGram {
+                            // Pruned grammar (26.9 MB / 3.49M word collocations): reward matched
+                            // word-level collocations cleanly while keeping pruned misses neutral.
+                            // Use stronger word-collocation weight on clean exact-pinyin paths (same
+                            // char count), and keep conservative weight on fuzzy/initial paths so
+                            // longer multi-word splits never overpower shorter exact/typo targets.
+                            if exactPinyinMode {
+                                if gs > grammarMissThreshold {
+                                    let isCleanExact = (final[idx].initialCount == 0 && final[idx].editCount == 0)
+                                    if segLen == 1 {
+                                        gramTotal += max(0, Int((gs + 9.5) * (isCleanExact ? 1.4 : 1.2)))
+                                    } else {
+                                        let baseScale = isCleanExact ? 2.5 : 2.0
+                                        let stepScale = isCleanExact ? 1.2 : 1.0
+                                        let scale = baseScale + Double(segLen - 2) * stepScale
+                                        gramTotal += max(0, Int((gs + 10.5) * scale))
+                                    }
+                                }
+                            } else {
+                                if gs > grammarMissThreshold {
+                                    let val = max(0.0, min(6.0, gs + 10.0))
+                                    gramSum += val * Double(segLen)
+                                }
+                            }
+                        } else if exactPinyinMode {
+                            if segLen == 1 {
+                                gramTotal += gs > grammarMissThreshold ? max(-7, Int((gs + 1.0) * 4.0)) : -8
+                            } else {
+                                let scale = 6.0 + Double(segLen - 2) * 3.0
+                                let miss = -14 - (segLen - 2) * 4
+                                gramTotal += gs > grammarMissThreshold ? max(miss + 1, Int((gs + 2.0) * scale)) : miss
+                            }
+                        } else {
+                            let val: Double = gs > grammarMissThreshold ? max(-11.0, min(8.0, gs + 4.5)) : -12.0
+                            let lenWeight = segLen >= 2 ? Double(segLen) * 1.15 : 1.0
+                            gramSum += val * lenWeight
+                        }
+                        for j in pos..<(pos + segLen) {
+                            history.append(pathLetters[j].char)
+                        }
+                        pos += segLen
+                    }
+                    if exactPinyinMode {
+                        final[idx].score += gramTotal
+                    } else {
+                        let avgPerChar = gramSum / Double(n)
+                        let multiplier: Double
+                        if isLiteGram {
+                            multiplier = refLen >= 5.0 ? 1.4 : 1.05
+                        } else {
+                            multiplier = 4.2
+                        }
+                        final[idx].score += Int((avgPerChar * refLen * multiplier).rounded())
+                    }
+                }
+            }
+            if rerankLimit < final.count {
+                final = Array(final.prefix(rerankLimit))
+            }
+        }
+        final.sort { $0.score > $1.score }
+
+        // Pass 2b: Low-confidence Top-8 holistic sliding-window collocation reranker (segmentation-agnostic).
+        // Only triggers when Top-1 and Top-2 are close so strong DAG winners incur zero overhead,
+        // while close ties across word boundaries get broken by holistic 2..=5 char collocation density.
+        if let g = activeGrammar, final.count >= 2, final[0].letters.count >= 4 {
+            let marginThreshold = exactPinyinMode ? (g.isLite ? 52 : 64) : (g.isLite ? 28 : 60)
+            if final[0].score - final[1].score <= marginThreshold {
+                let k = min(final.count, 8)
+                let ctxPrefix = String(context.letters.suffix(2).map(\.char))
+                let ctxLen = ctxPrefix.unicodeScalars.count
+                var gramSums = [Double](repeating: 0.0, count: k)
+                var maxGram = -Double.infinity
+                g.withReader { maybeReader in
+                    guard let reader = maybeReader else { return }
+                    for i in 0..<k {
+                        let text = ctxPrefix + String(final[i].letters.map(\.char))
+                        let scalars = text.unicodeScalars
+                        var bounds: [String.UnicodeScalarView.Index] = []
+                        bounds.reserveCapacity(scalars.count + 1)
+                        var idx = scalars.startIndex
+                        while idx < scalars.endIndex {
+                            bounds.append(idx)
+                            idx = scalars.index(after: idx)
+                        }
+                        bounds.append(scalars.endIndex)
+                        let totalC = bounds.count - 1
+                        var gSum = 0.0
+                        for start in 0..<totalC {
+                            let maxL = min(5, totalC - start)
+                            guard maxL >= 2 else { continue }
+                            for len in 2...maxL {
+                                let end = start + len
+                                if end <= ctxLen { continue }
+                                let sub = text[bounds[start]..<bounds[end]].unicodeScalars
+                                if let raw = reader.rawValue(for: sub) {
+                                    let v = Double(raw) / WanxiangGrammar.valueScale
+                                    let base: Double
+                                    let w: Double
+                                    switch len {
+                                    case 2: base = 10.0; w = 0.20
+                                    case 3: base = 14.2; w = 0.55
+                                    case 4: base = 17.5; w = 0.95
+                                    default: base = 20.5; w = 1.25
+                                    }
+                                    gSum += (0.35 + max(0.0, v - base) * 0.30) * w
+                                }
+                            }
+                        }
+                        gramSums[i] = gSum
+                        if gSum > maxGram { maxGram = gSum }
+                    }
+                }
+                if maxGram.isFinite {
+                    let scale = exactPinyinMode ? 4.8 : 3.5
+                    let maxPenalty = exactPinyinMode ? 22.0 : 14.0
+                    for i in 0..<k {
+                        let delta = max(-maxPenalty, min(0.0, (gramSums[i] - maxGram) * scale))
+                        final[i].score += Int(delta.rounded())
+                    }
+                    final[0..<k].sort { $0.score > $1.score }
+                }
+            }
+        }
+        return (final, baseline)
+    }
+
+    /// Selects up to `maxCount` full-span sentences while suppressing near-duplicate single-char
+    /// variants at the same character position (e.g. 点过之/置/知/质/致) so alternative word
+    /// segmentations (e.g. 点果汁) can surface within Top-5. Top-1 is always preserved verbatim.
+    internal static func selectDiverseTopSentences(
+        _ paths: [Path],
+        maxCount: Int,
+        scoreFloor: Int,
+        minGuaranteedFull: Int = 0,
+        relaxedFloor: Int? = nil,
+        relaxDiversity: Bool = false
+    ) -> [Path] {
+        guard !paths.isEmpty, maxCount > 0 else { return [] }
+        let top = paths[0]
+        var selected: [Path] = [top]
+        var overflow: [Path] = []
+        var singleDiffCounts: [Int: Int] = [:]
+        var tailOnlyVariants = 0
+        let topChars = top.letters.map(\.char)
+        let isLongSentence = topChars.count >= 5
+        let maxSingleTweaksAtPos = relaxDiversity
+            ? (isLongSentence ? 2 : 3)
+            : (isLongSentence ? 1 : 2)
+        let maxTailOnlyVariants = relaxDiversity ? 2 : 1
+        let hardFloor = relaxedFloor ?? scoreFloor
+
+        for path in paths.dropFirst() {
+            guard selected.count < maxCount else { break }
+            let withinPrimary = path.score >= scoreFloor
+            let withinRelaxed = selected.count < minGuaranteedFull && path.score >= hardFloor
+            guard withinPrimary || withinRelaxed else { break }
+
+            let chars = path.letters.map(\.char)
+            if chars.count == topChars.count, chars.count >= 2 {
+                var diffCount = 0
+                var diffPos = -1
+                var firstDiffPos = chars.count
+                for idx in 0..<chars.count where chars[idx] != topChars[idx] {
+                    if diffCount == 0 { firstDiffPos = idx }
+                    diffCount += 1
+                    diffPos = idx
+                    if diffCount > 2 { break }
+                }
+                if diffCount == 1 {
+                    let seenAtPos = singleDiffCounts[diffPos, default: 0]
+                    // Allow at most 1 (long) or 2 (short) single-char tweaks at the same slot before deferring to overflow.
+                    if seenAtPos >= maxSingleTweaksAtPos {
+                        overflow.append(path)
+                        continue
+                    }
+                    singleDiffCounts[diffPos] = seenAtPos + 1
+                } else if isLongSentence && diffCount == 2 && firstDiffPos >= chars.count - 2 {
+                    // Suppress repetitive 2-char tail homophone tweaks on long sentences (e.g. 吃火锅/吃货过/吃货果).
+                    if tailOnlyVariants >= maxTailOnlyVariants {
+                        overflow.append(path)
+                        continue
+                    }
+                    tailOnlyVariants += 1
+                }
+            }
+            selected.append(path)
+        }
+
+        if selected.count < maxCount && !overflow.isEmpty {
+            for path in overflow {
+                guard selected.count < maxCount else { break }
+                selected.append(path)
+            }
+        }
+        return selected
     }
 
     func phraseScore(_ text: String, context: Context = .sentenceStart) -> Int? {
@@ -1992,93 +3751,6 @@ internal struct T9SentenceDecoder {
             score += older == 0 ? endPair : endPair + transition(table, older, last, 2)
             return score
         }
-    }
-
-    /// Re-ranks 1-char and 2-char same-length Rime candidates using `Mandarin.t9` oral priors/bigrams,
-    /// incorporating preceding text context when available while preserving original Rime indices.
-    /// Without preceding context, established frequent Rime primaries are preserved so user-dictionary
-    /// frequency learning is not overwritten by static priors.
-    func rankShort(
-        _ candidates: [Candidate],
-        context: Context = .sentenceStart,
-        precedingText: String = "",
-        freqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
-        predSnapshot: PersonalPredictionStore.DecodeSnapshot? = nil,
-        matching: (String) -> Bool
-    ) -> [Candidate] {
-        guard let first = candidates.first,
-              (1...2).contains(first.text.count),
-              first.text.unicodeScalars.allSatisfy({ $0.properties.isIdeographic }),
-              let firstScore = shortScore(
-                first.text,
-                context: context,
-                precedingText: precedingText,
-                freqSnapshot: freqSnapshot,
-                predSnapshot: predSnapshot
-              ) else { return candidates }
-
-        let targetLength = first.text.count
-        if !context.hasPrecedingText {
-            // Respect Rime's dynamic userdb ordering when the primary is already a common char/word.
-            if targetLength == 1, let ch = first.text.first, let letter = byChar[ch], letter.prior >= -40 {
-                return candidates
-            }
-            if targetLength == 2, phraseTier(first.text) >= 6 {
-                let shouldCheckParticle: Bool = {
-                    guard let lastChar = first.text.last,
-                          let tailPinyin = first.comment?.split(separator: " ").last.map({ $0.lowercased() }),
-                          let rule = Self.sentenceFinalParticles[tailPinyin],
-                          !rule.accepted.contains(lastChar) else { return false }
-                    let prefix = first.text.dropLast().compactMap { byChar[$0] }
-                    guard !prefix.isEmpty else { return false }
-                    return data.withUnsafeBytes { bytes in
-                        !hasFrequentNonParticleCompoundEnding(
-                            prefix: prefix,
-                            tailPinyin: tailPinyin,
-                            rule: rule,
-                            table: bytes.bindMemory(to: UInt32.self),
-                            words: bytes.bindMemory(to: UInt64.self)
-                        )
-                    }
-                }()
-                if !shouldCheckParticle {
-                    return candidates
-                }
-            }
-        }
-        let margin: Int
-        if context.hasPrecedingText {
-            margin = targetLength == 1 ? 14 : 12
-        } else {
-            margin = targetLength == 1 ? 26 : 22
-        }
-        let limit = min(12, candidates.count)
-        var bestIndex = 0
-        var bestScore = firstScore
-
-        for idx in 1..<limit {
-            let item = candidates[idx]
-            guard item.text.count == targetLength,
-                  item.text.unicodeScalars.allSatisfy({ $0.properties.isIdeographic }),
-                  let comment = item.comment, matching(comment),
-                  let score = shortScore(
-                    item.text,
-                    context: context,
-                    precedingText: precedingText,
-                    freqSnapshot: freqSnapshot,
-                    predSnapshot: predSnapshot
-                  ) else { continue }
-            if score > bestScore {
-                bestScore = score
-                bestIndex = idx
-            }
-        }
-
-        guard bestIndex > 0, bestScore >= firstScore + margin else { return candidates }
-        var reordered = candidates
-        let winner = reordered.remove(at: bestIndex)
-        reordered.insert(winner, at: 0)
-        return reordered
     }
 
     internal func shortScore(
@@ -2123,6 +3795,85 @@ internal struct T9SentenceDecoder {
         return base + wordBonus + particleBonus + personalWord + personalTrans
     }
 
+    /// Injects T9 pure-initial (2..4 digits) and trailing-initial (full_syllable + 1 initial digit)
+    /// word hyperedges into `wordGraph` so T9 mixed-abbreviation sentences benefit from word collocations
+    /// and `WanxiangGrammar`.
+    private func appendT9AbbrevWordEdges(
+        locksCount: Int,
+        digits: String,
+        charGraph: [[Edge]],
+        into wordGraph: inout [[WordEdge]]
+    ) {
+        let totalNodes = charGraph.count
+        let trailingMap = abbreviationIndexes().trailing
+        var shortCache: [String: [ShortInitialEntry]] = [:]
+        func cachedShort(_ key: String) -> [ShortInitialEntry] {
+            if let hit = shortCache[key] { return hit }
+            let entries = lookupExactAbbrevs(digits: key)
+            shortCache[key] = entries
+            return entries
+        }
+
+        var node = locksCount
+        for chunk in digits.split(separator: "'") {
+            let chunkChars = Array(chunk)
+            let chunkLen = chunkChars.count
+            for localStart in 0..<chunkLen {
+                let startNode = node + localStart
+                guard startNode < totalNodes, !charGraph[startNode].isEmpty else { continue }
+                var seenAtStart = Set<String>()
+
+                // 1. High-confidence trailing-initial mixed words (e.g. "64648" -> 明天, "5468" -> 今天, len 3..8)
+                let maxTrail = min(8, chunkLen - localStart)
+                if maxTrail >= 3 {
+                    for span in 3...maxTrail {
+                        let endNode = startNode + span
+                        guard endNode == totalNodes || (endNode < totalNodes && !charGraph[endNode].isEmpty) else { continue }
+                        let key = String(chunkChars[localStart..<(localStart + span)])
+                        guard let entries = trailingMap[key] else { continue }
+                        for entry in entries.prefix(3) where entry.priority >= 80 {
+                            guard seenAtStart.insert("\(endNode):\(entry.text)").inserted else { continue }
+                            let letters = entry.text.compactMap { byChar[$0] }
+                            guard letters.count == entry.text.count else { continue }
+                            let wKey = Self.packWordKey(letters)
+                            let tier = max(6, min(14, entry.priority / 10))
+                            wordGraph[startNode].append(
+                                WordEdge(end: endNode, letters: letters, tier: tier, wordKey: wKey, penalty: -14, initialCount: 1)
+                            )
+                        }
+                    }
+                }
+
+                // 2. Curated high-frequency 3..4 digit pure-initial words (e.g. "976" -> 为什么, "2497" -> 不好意思)
+                let maxPure = min(4, chunkLen - localStart)
+                if maxPure >= 3 {
+                    for span in 3...maxPure {
+                        let endNode = startNode + span
+                        guard endNode == totalNodes || (endNode < totalNodes && !charGraph[endNode].isEmpty) else { continue }
+                        let key = String(chunkChars[localStart..<(localStart + span)])
+                        let entries = cachedShort(key)
+                        let penalty = span == 3 ? -26 : -34
+                        for entry in entries.prefix(2) where entry.priority >= 115 {
+                            guard seenAtStart.insert("\(endNode):\(entry.text)").inserted else { continue }
+                            let letters = entry.text.compactMap { byChar[$0] }
+                            guard letters.count == entry.text.count else { continue }
+                            let wKey = Self.packWordKey(letters)
+                            let tier = max(6, min(14, entry.priority / 10))
+                            wordGraph[startNode].append(
+                                WordEdge(end: endNode, letters: letters, tier: tier, wordKey: wKey, penalty: penalty, initialCount: span)
+                            )
+                        }
+                    }
+                }
+            }
+            node += chunkLen
+        }
+    }
+
+    func hasExactFullSyllable(for digits: String) -> Bool {
+        byDigits[digits]?.isEmpty == false
+    }
+
     func rankMixedAbbreviation(
         _ candidates: [Candidate],
         locks: [T9LockedSegment],
@@ -2131,21 +3882,31 @@ internal struct T9SentenceDecoder {
         hasValidFullPrimary: Bool = false,
         freqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
         predSnapshot: PersonalPredictionStore.DecodeSnapshot? = nil,
+        decodingProfile: DecodingProfile = .daily,
+        trailingInitialOnly: Bool = false,
         isCancelled: () -> Bool = { false }
     ) -> [Candidate] {
         guard !isCancelled() else { return candidates }
-        let graph = edges(locks: locks, digits: digits, allowInitials: true)
+        let graph = edges(locks: locks, digits: digits, allowInitials: true, trailingInitialOnly: trailingInitialOnly)
         guard !graph.isEmpty, !graph[0].isEmpty else { return candidates }
         let (final, _) = data.withUnsafeBytes { bytes in
             let table = bytes.bindMemory(to: UInt32.self)
             let words = bytes.bindMemory(to: UInt64.self)
-            let wordGraph = buildWordEdges(
+            var wordGraph = buildWordEdges(
                 locks: locks,
                 digits: digits,
                 charGraph: graph,
                 words: words,
                 freqSnapshot: freqSnapshot
             )
+            if !trailingInitialOnly {
+                appendT9AbbrevWordEdges(
+                    locksCount: locks.count,
+                    digits: digits,
+                    charGraph: graph,
+                    into: &wordGraph
+                )
+            }
             return decode(
                 graph,
                 wordGraph: wordGraph,
@@ -2153,8 +3914,9 @@ internal struct T9SentenceDecoder {
                 context: context,
                 freqSnapshot: freqSnapshot,
                 predSnapshot: predSnapshot,
-                budgetLimit: 48_000,
-                heuristicBudgetLimit: 40_000,
+                grammar: Self.wanxiangGrammar,
+                budgetLimit: 240_000,
+                heuristicBudgetLimit: 140_000,
                 isCancelled: isCancelled,
                 table: table,
                 words: words
@@ -2162,36 +3924,41 @@ internal struct T9SentenceDecoder {
         }
         guard !isCancelled() else { return candidates }
         guard let best = final.first else { return candidates }
-        let nativeScore: Int? = candidates.first.flatMap { cand in
-            guard let lm = phraseScore(cand.text, context: context) else { return nil }
-            let tier = phraseTier(cand.text)
-            return lm + (tier > 0 ? tier * 2 : 0)
-        }
         var ranked = candidates
         var added = 0
+        let maxAdded = hasValidFullPrimary ? 1 : 2
         for path in final {
-            guard added < 2, (2...12).contains(path.letters.count),
-                  path.score >= best.score - 16 else { break }
+            guard added < maxAdded, (2...24).contains(path.letters.count),
+                  path.score >= best.score - 24 else { break }
             let text = String(path.letters.map(\.char))
             guard !ranked.contains(where: { $0.text == text }) else { continue }
             let tier = phraseTier(text)
-            // Block multi-initial stitched non-words (e.g. "t f zhan" -> "头发展" from 头发+发展)
-            // unless the whole span is itself a genuinely frequent dictionary word.
             if path.initialCount >= 2, path.letters.count <= 4, tier < 7 {
                 continue
             }
+            let reading = path.letters.map(\.pinyin).joined(separator: " ")
+            if !hasValidFullPrimary {
+                // Exact T9 digits could not form a valid full-span sentence; mixed-abbrev DAG result
+                // is already scored by unified decode() + WanxiangGrammar.
+                ranked.insert(
+                    Candidate(index: Candidate.abbreviationIndex - added, text: text, comment: reading),
+                    at: added == 0 ? 0 : min(1 + added, ranked.count)
+                )
+                added += 1
+                continue
+            }
             guard let lmScore = phraseScore(text, context: context) else { continue }
-            // Preserve the initial-edge penalty when gating and comparing against native candidates.
             let effectiveScore = lmScore + path.totalPenalty + (tier > 0 ? tier * 2 : 0)
             let minThreshold = -34 * path.letters.count - (path.initialCount > 0 ? 12 : 0)
             guard effectiveScore >= minThreshold else { continue }
-            let reading = path.letters.map(\.pinyin).joined(separator: " ")
-            let beatsGarbageFull = nativeScore.map { effectiveScore >= $0 + 28 } ?? true
-            let canPromote = !hasValidFullPrimary || tier >= 8 || beatsGarbageFull
-            let promote = added == 0 && canPromote && (nativeScore == nil || effectiveScore >= (nativeScore ?? Int.min) + 18)
+            // When a valid full-pinyin primary already exists, never displace slot 0 or crowd the
+            // first screen (slots 0..4) in daily mode; sentence profile surfaces high-confidence
+            // abbreviations right behind slot 0.
+            let baseSlot = decodingProfile == .sentence ? 1 : 5
+            let insertAt = min(baseSlot + added, ranked.count)
             ranked.insert(
                 Candidate(index: Candidate.abbreviationIndex - added, text: text, comment: reading),
-                at: promote ? 0 : min(1 + added, ranked.count)
+                at: insertAt
             )
             added += 1
         }
@@ -2204,6 +3971,7 @@ internal struct T9SentenceDecoder {
         digits: String,
         into candidates: [Candidate],
         context: Context = .sentenceStart,
+        decodingProfile: DecodingProfile = .daily,
         personalWordBonus: (String) -> Int = { _ in 0 }
     ) -> [Candidate] {
         guard let entries = abbreviationIndexes().trailing[digits], !entries.isEmpty else { return candidates }
@@ -2211,35 +3979,51 @@ internal struct T9SentenceDecoder {
         let primary = candidates.first
         let primaryScore = primary.flatMap { phraseScore($0.text, context: context) }
         let primaryIsFrequentWord = primary.map { phraseTier($0.text) >= 7 } ?? false
-        let primaryIsSingleChar = primary?.text.count == 1
+        let hasExactFullSyllable = (byDigits[digits]?.isEmpty == false)
+        let primaryIsExactFullPinyin: Bool = {
+            guard let first = primary, let comment = first.comment else { return false }
+            return T9PinyinSession.digits(for: comment) == digits
+        }()
+        let hasFullPinyinMatch = hasExactFullSyllable || primaryIsExactFullPinyin
 
-        var scored: [(entry: ShortInitialEntry, score: Int)] = []
+        var scored: [(entry: ShortInitialEntry, score: Int, userBonus: Int)] = []
         for entry in entries {
-            guard !existing.contains(entry.text),
-                  let lm = phraseScore(entry.text, context: context) else { continue }
-            scored.append((entry, lm + entry.priority / 8 + personalWordBonus(entry.text)))
+            // Skip only if already #1 (or already present when full-pinyin matched); allow
+            // promoting a lower-ranked word-level prefix completion (e.g. `是不是` for `744287`).
+            if entry.text == primary?.text { continue }
+            if hasFullPinyinMatch && existing.contains(entry.text) { continue }
+            guard let lm = phraseScore(entry.text, context: context) else { continue }
+            let uBonus = personalWordBonus(entry.text)
+            if hasFullPinyinMatch && entry.priority < 100 && uBonus <= 0 {
+                continue
+            }
+            scored.append((entry, lm + entry.priority / 8 + uBonus, uBonus))
         }
         guard !scored.isEmpty else { return candidates }
         scored.sort { $0.score > $1.score }
 
         var result = candidates
         var added = 0
+        let maxInsert = hasFullPinyinMatch ? (digits.count == 2 ? 2 : 1) : 2
         for item in scored {
-            guard added < 3 else { break }
+            guard added < maxInsert else { break }
             let expectedLen = item.entry.text.count
             let primaryIsSameLength = primary?.text.count == expectedLen
             if let pScore = primaryScore, primaryIsSameLength, item.score < pScore - 16 { continue }
             if primaryScore == nil, item.score < -105 { continue }
 
-            let promoteMargin = primaryIsFrequentWord ? 28 : 16
             let promote: Bool
-            if added == 0, !primaryIsSingleChar {
+            if added == 0, !hasFullPinyinMatch {
+                // `hasFullPinyinMatch == false` means exact typed digits do NOT form a complete
+                // full-pinyin reading (e.g. `744287` = `shi bu s` where primary is only a 5-digit
+                // prefix `是不`, or `64648` = `ming t` where primary is a 4-digit char `明`).
+                // Promote a high-frequency full-coverage trailing-initial word (`是不是` / `明天`)
+                // ahead of partial prefixes.
                 if primaryIsSameLength, let pScore = primaryScore {
+                    let promoteMargin = primaryIsFrequentWord ? 28 : 16
                     promote = item.score >= pScore + promoteMargin
-                } else if primary == nil || (primary?.text.count ?? 0) > expectedLen {
-                    promote = item.entry.priority >= 80
                 } else {
-                    promote = false
+                    promote = item.entry.priority >= 70
                 }
             } else {
                 promote = false
@@ -2249,7 +4033,20 @@ internal struct T9SentenceDecoder {
                 text: item.entry.text,
                 comment: item.entry.reading
             )
-            result.insert(synth, at: promote ? 0 : min(1 + added, result.count))
+            let insertAt: Int
+            if promote {
+                insertAt = 0
+            } else if hasFullPinyinMatch {
+                let baseSlot = (item.userBonus > 0 || decodingProfile == .sentence) ? 2 : 5
+                insertAt = min(baseSlot + added, result.count)
+            } else {
+                insertAt = min(1 + added, result.count)
+            }
+            if let dupIdx = result.firstIndex(where: { $0.text == item.entry.text }) {
+                if dupIdx <= insertAt { continue }
+                result.remove(at: dupIdx)
+            }
+            result.insert(synth, at: min(insertAt, result.count))
             added += 1
         }
         return result
@@ -2258,12 +4055,14 @@ internal struct T9SentenceDecoder {
 
     /// Merges 2-, 3-, and 4-key pure-initial high-frequency chat words & idioms (e.g. `59` -> `可以`,
     /// `99` -> `微信`, `97` -> `一起`, `64` -> `你好`, `976` -> `为什么`, `2497` -> `不好意思`, `7755` -> `生日快乐`).
-    /// Preserves genuine full-pinyin primary hits (where `digits(for: primary.comment) == digits`)
-    /// while promoting curated chat staples over Rime's low-relevance abbrev collisions (e.g. `戒指` for `59`).
+    /// Preserves genuine full-pinyin candidates on the first screen (slots 0..4) whenever the digits
+    /// match a valid full syllable or full-pinyin word; pure-initial abbreviations only surface in
+    /// front when no full-pinyin parse exists or the user has explicitly learned them.
     func mergingShortInitials(
         digits: String,
         into candidates: [Candidate],
         context: Context = .sentenceStart,
+        decodingProfile: DecodingProfile = .daily,
         personalWordBonus: (String) -> Int = { _ in 0 }
     ) -> [Candidate] {
         let entries = lookupExactAbbrevs(digits: digits)
@@ -2273,34 +4072,45 @@ internal struct T9SentenceDecoder {
             guard let first = candidates.first, let comment = first.comment else { return false }
             return T9PinyinSession.digits(for: comment) == digits
         }()
+        let hasFullPinyinMatch = hasExactFullSyllable || primaryIsExactFullPinyin
 
-        let scored: [(entry: ShortInitialEntry, total: Int)] = entries.map { entry in
+        let minPriorityWhenFullMatch = digits.count == 2 ? 115 : 122
+        let scored: [(entry: ShortInitialEntry, total: Int, userBonus: Int)] = entries.compactMap { entry in
+            let userBonus = personalWordBonus(entry.text)
+            if hasFullPinyinMatch && entry.priority < minPriorityWhenFullMatch && userBonus <= 0 {
+                return nil
+            }
             let ctxGain: Int
             if context.hasPrecedingText, let lm = phraseScore(entry.text, context: context) {
                 ctxGain = max(-20, min(30, lm / 6))
             } else {
                 ctxGain = 0
             }
-            let userBonus = personalWordBonus(entry.text)
-            return (entry, entry.priority + ctxGain + userBonus)
+            return (entry, entry.priority + ctxGain + userBonus, userBonus)
         }.sorted { $0.total > $1.total }
 
         guard !scored.isEmpty else { return candidates }
         var result = candidates
-        let canPromoteTop = !hasExactFullSyllable && !primaryIsExactFullPinyin
+        let canPromoteTop = !hasFullPinyinMatch
         var insertedVirtual = 0
         var placed = 0
-        let maxInsert = digits.count == 2 ? 2 : 3
+        let maxInsert = hasFullPinyinMatch ? (digits.count == 2 ? 2 : 1) : 2
         for item in scored.prefix(maxInsert) {
+            if !hasFullPinyinMatch && placed > 0 && item.entry.priority < 110 && item.userBonus <= 0 {
+                continue
+            }
             let targetIndex: Int
             let minPromotePriority = digits.count == 4 ? 124 : 120
             if placed == 0 && canPromoteTop && item.entry.priority >= minPromotePriority {
                 targetIndex = 0
+            } else if hasFullPinyinMatch {
+                let baseSlot = (item.userBonus > 0 || decodingProfile == .sentence) ? 2 : 5
+                targetIndex = min(baseSlot + placed, result.count)
             } else {
                 targetIndex = min(1 + placed, result.count)
             }
             if let existingIdx = result.firstIndex(where: { $0.text == item.entry.text }) {
-                // Already in Rime's list: promote in-place while preserving its real Rime index!
+                // Already in candidate list: only promote if it belongs ahead of its current slot.
                 if existingIdx > targetIndex {
                     let existing = result.remove(at: existingIdx)
                     result.insert(existing, at: min(targetIndex, result.count))
@@ -2362,11 +4172,6 @@ internal struct T9SentenceDecoder {
         }
         return map
     }()
-
-    private static func areT9Adjacent(_ a: Character, _ b: Character) -> Bool {
-        guard let pa = t9GridPos[a], let pb = t9GridPos[b] else { return false }
-        return max(abs(pa.x - pb.x), abs(pa.y - pb.y)) == 1
-    }
 
     private static func touchAdjustment(for touch: LetterTouch?, dx: Int, dy: Int) -> Int {
         guard let touch else { return 0 }
@@ -2455,7 +4260,7 @@ internal struct T9SentenceDecoder {
                 let endIdx = localStart + span < chunkLen ? indices[localStart + span] : digits.endIndex
                 let slice = digits[startIdx..<endIdx]
                 guard let key = Self.encodeDigitKey(slice) else { continue }
-                let matches = lookupWordLattice(key, digitsSlice: slice, in: words, limit: 5)
+                let matches = lookupWordLattice(key, digitsSlice: slice, in: words, limit: 12)
                 for match in matches {
                     let wKey = Self.packWordKey(match.letters)
                     wordGraph[node + localStart].append(
@@ -2465,6 +4270,230 @@ internal struct T9SentenceDecoder {
             }
         }
         return wordGraph
+    }
+
+    /// Lazily-built syllable-level T9 fuzzy lookup tables (~260 valid T9 digit syllables, < 1 ms build).
+    private final class T9FuzzyTables: @unchecked Sendable {
+        let transpositionMap: [String: [String]]
+        let neighborInvalidMap: [String: [(target: String, pos: Int, dx: Int, dy: Int, isOrtho: Bool)]]
+        let neighborValidMap: [String: [(target: String, pos: Int, dx: Int, dy: Int, isOrtho: Bool)]]
+
+        private static let lock = NSLock()
+        private static var cached: T9FuzzyTables?
+        private static var cachedCount = 0
+
+        static func shared(for byDigits: [String: [Letter]]) -> T9FuzzyTables {
+            lock.lock()
+            if let existing = cached, cachedCount == byDigits.count {
+                lock.unlock()
+                return existing
+            }
+            lock.unlock()
+            let built = T9FuzzyTables(byDigits: byDigits)
+            lock.lock()
+            cached = built
+            cachedCount = byDigits.count
+            lock.unlock()
+            return built
+        }
+
+        static func releaseMemory() {
+            lock.lock()
+            cached = nil
+            cachedCount = 0
+            lock.unlock()
+        }
+
+        private init(byDigits: [String: [Letter]]) {
+            var trans: [String: [String]] = [:]
+            var nbInvalid: [String: [(target: String, pos: Int, dx: Int, dy: Int, isOrtho: Bool)]] = [:]
+            var nbValid: [String: [(target: String, pos: Int, dx: Int, dy: Int, isOrtho: Bool)]] = [:]
+
+            let ranked = byDigits
+                .map { (d: $0.key, topPrior: $0.value.first?.prior ?? -100) }
+                .sorted { $0.topPrior > $1.topPrior }
+
+            func insertStr(_ target: String, into map: inout [String: [String]], key: String, limit: Int) {
+                var list = map[key] ?? []
+                if list.count < limit, !list.contains(target) {
+                    list.append(target)
+                    map[key] = list
+                }
+            }
+
+            for item in ranked {
+                let d = item.d
+                let chars = Array(d)
+                let n = chars.count
+
+                // 1. Adjacent digit transposition (len 2..6)
+                if n >= 2 {
+                    for i in 0..<(n - 1) where chars[i] != chars[i + 1] {
+                        var copy = chars
+                        copy.swapAt(i, i + 1)
+                        let v = String(copy)
+                        if byDigits[v] == nil {
+                            insertStr(d, into: &trans, key: v, limit: 3)
+                        }
+                    }
+                }
+
+                // 2. Orthogonal T9 neighbor substitution (len 2..6 -> invalid or valid digit string)
+                if n >= 2 {
+                    for i in 0..<n {
+                        guard let nbs = T9SentenceDecoder.t9Neighbors[chars[i]] else { continue }
+                        for nb in nbs where nb.isOrthogonal {
+                            var copy = chars
+                            copy[i] = nb.digit
+                            let v = String(copy)
+                            if byDigits[v] == nil {
+                                var list = nbInvalid[v] ?? []
+                                if list.count < 4, !list.contains(where: { $0.target == d }) {
+                                    // Note: from typed nb.digit back to target chars[i], vector is (-nb.dx, -nb.dy)
+                                    list.append((d, i, -nb.dx, -nb.dy, nb.isOrthogonal))
+                                    nbInvalid[v] = list
+                                }
+                            } else if n <= 5, v != d {
+                                var list = nbValid[v] ?? []
+                                if list.count < 2, !list.contains(where: { $0.target == d }) {
+                                    list.append((d, i, -nb.dx, -nb.dy, nb.isOrthogonal))
+                                    nbValid[v] = list
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            self.transpositionMap = trans
+            self.neighborInvalidMap = nbInvalid
+            self.neighborValidMap = nbValid
+        }
+    }
+
+    private func mergedT9Letters(forDigitSyllables syls: [String], maxPerSyl: Int, totalLimit: Int) -> [Letter] {
+        var bestByID: [Int: Letter] = [:]
+        bestByID.reserveCapacity(totalLimit * 2)
+        for s in syls {
+            guard let list = byDigits[s] else { continue }
+            for letter in list.prefix(maxPerSyl) {
+                if let existing = bestByID[letter.id] {
+                    if letter.prior > existing.prior { bestByID[letter.id] = letter }
+                } else {
+                    bestByID[letter.id] = letter
+                }
+            }
+        }
+        return Array(bestByID.values.sorted { $0.prior > $1.prior }.prefix(totalLimit))
+    }
+
+    /// Builds a unified T9 digit DAG supporting exact syllables, syllable-level transposition,
+    /// orthogonal neighbor substitution (with optional touch-offset adjustment),
+    /// and optional initial edges across arbitrary lengths up to 76 digits.
+    private func buildT9UnifiedFuzzyGraph(
+        locks: [T9LockedSegment],
+        digits: String,
+        touches: [LetterTouch?],
+        allowInitials: Bool,
+        allowTypo: Bool
+    ) -> [[Edge]] {
+        let tables = allowTypo ? T9FuzzyTables.shared(for: byDigits) : nil
+        var graph = [[Edge]]()
+        for lock in locks {
+            guard let choices = byPinyin[lock.pinyin] else { return [] }
+            graph.append([Edge(end: graph.count + 1, choices: choices, penalty: 0, isInitial: false, editDelta: 0)])
+        }
+
+        let chars = Array(digits)
+        let n = chars.count
+        let alignedTouches = touches.count == n ? touches : []
+        let baseOffset = graph.count
+
+        for i in 0..<n {
+            var nodeEdges: [Edge] = []
+            let remaining = n - i
+
+            // 1. Exact T9 syllable edges (len 1..6)
+            for len in 1...min(6, remaining) {
+                let key = String(chars[i..<(i + len)])
+                if let choices = byDigits[key] {
+                    nodeEdges.append(Edge(end: baseOffset + i + len, choices: choices, penalty: 0, isInitial: false, editDelta: 0))
+                    // 1b. Orthogonal neighbor substitution when mistyped digits accidentally land on another valid T9 syllable
+                    if let tables, len >= 2, len <= 5, let nbEntries = tables.neighborValidMap[key] {
+                        let targets = nbEntries.map(\.target)
+                        let merged = mergedT9Letters(forDigitSyllables: targets, maxPerSyl: 6, totalLimit: 10)
+                        if !merged.isEmpty {
+                            var bestTouchBonus = 0
+                            if !alignedTouches.isEmpty {
+                                for nb in nbEntries {
+                                    let tIdx = i + nb.pos
+                                    if tIdx < alignedTouches.count {
+                                        bestTouchBonus = max(bestTouchBonus, Self.touchAdjustment(for: alignedTouches[tIdx], dx: nb.dx, dy: nb.dy))
+                                    }
+                                }
+                            }
+                            let pen = min(-12, -20 + bestTouchBonus)
+                            nodeEdges.append(Edge(end: baseOffset + i + len, choices: merged, penalty: pen, isInitial: false, editDelta: 1))
+                        }
+                    }
+                } else if let tables, len >= 2 {
+                    // 2. Adjacent digit transposition
+                    if let transTargets = tables.transpositionMap[key] {
+                        let merged = mergedT9Letters(forDigitSyllables: transTargets, maxPerSyl: 10, totalLimit: 14)
+                        if !merged.isEmpty {
+                            nodeEdges.append(Edge(end: baseOffset + i + len, choices: merged, penalty: -13, isInitial: false, editDelta: 1))
+                        }
+                    }
+                    // 3. Orthogonal neighbor substitution (adjusted by touch offset if present)
+                    if let nbEntries = tables.neighborInvalidMap[key] {
+                        let targets = nbEntries.map(\.target)
+                        let merged = mergedT9Letters(forDigitSyllables: targets, maxPerSyl: 8, totalLimit: 14)
+                        if !merged.isEmpty {
+                            var bestTouchBonus = 0
+                            if !alignedTouches.isEmpty {
+                                for nb in nbEntries {
+                                    let tIdx = i + nb.pos
+                                    if tIdx < alignedTouches.count {
+                                        bestTouchBonus = max(bestTouchBonus, Self.touchAdjustment(for: alignedTouches[tIdx], dx: nb.dx, dy: nb.dy))
+                                    }
+                                }
+                            }
+                            let pen = min(-8, -16 + bestTouchBonus)
+                            nodeEdges.append(Edge(end: baseOffset + i + len, choices: merged, penalty: pen, isInitial: false, editDelta: 1))
+                        }
+                    }
+                }
+            }
+
+            // 4. Optional initial digit edges
+            if allowInitials, let initials = byInitialDigit[chars[i]] {
+                nodeEdges.append(Edge(end: baseOffset + i + 1, choices: initials, penalty: tuning.initialPenalty, isInitial: true, editDelta: 0))
+            }
+
+            graph.append(nodeEdges)
+        }
+
+        // Prune to nodes/edges that lie on a complete path from 0 to graph.count
+        let totalNodes = graph.count
+        guard totalNodes > 0, !graph[0].isEmpty else { return [] }
+        var fwd = [Bool](repeating: false, count: totalNodes + 1)
+        fwd[0] = true
+        for i in 0..<totalNodes where fwd[i] {
+            for e in graph[i] { fwd[e.end] = true }
+        }
+        guard fwd[totalNodes] else { return [] }
+        var bwd = [Bool](repeating: false, count: totalNodes + 1)
+        bwd[totalNodes] = true
+        for i in stride(from: totalNodes - 1, through: 0, by: -1) {
+            guard fwd[i] else { graph[i] = []; continue }
+            var kept: [Edge] = []
+            for e in graph[i] where bwd[e.end] {
+                kept.append(e)
+                bwd[i] = true
+            }
+            graph[i] = kept
+        }
+        return graph
     }
 
     func mergingTypoCorrections(
@@ -2488,12 +4517,74 @@ internal struct T9SentenceDecoder {
                 return candidates
             }
             exactTier = phraseTier(first.text)
-            if strength == .standard && exactTier >= 6 { return candidates }
-            if strength == .enhanced && exactTier >= 8 { return candidates }
+            if strength == .standard && exactTier >= 5 { return candidates }
+            if strength == .enhanced && exactTier >= 7 { return candidates }
             exactLM = phraseScore(first.text, context: context)
             if let lm = exactLM, first.text.count >= 2 {
-                let safeFloor = (strength == .enhanced ? -18 : -22) * first.text.count
-                if lm >= safeFloor { return candidates }
+                let perCharFloor: Int
+                if strength == .enhanced {
+                    perCharFloor = first.text.count >= 5 ? -28 : -22
+                } else {
+                    perCharFloor = first.text.count >= 5 ? -34 : -26
+                }
+                let hasWeakSeam: Bool = {
+                    guard first.text.count >= 3 else { return false }
+                    let firstLetters = first.text.compactMap { byChar[$0] }
+                    guard firstLetters.count == first.text.count else { return false }
+                    return data.withUnsafeBytes { bytes -> Bool in
+                        let table = bytes.bindMemory(to: UInt32.self)
+                        var covered = [Bool](repeating: false, count: firstLetters.count)
+                        for idx in 0..<(firstLetters.count - 1) {
+                            let two = String([firstLetters[idx].char, firstLetters[idx + 1].char])
+                            if phraseTier(two) >= 4 {
+                                covered[idx] = true
+                                covered[idx + 1] = true
+                            }
+                        }
+                        for idx in 0..<firstLetters.count where !covered[idx] {
+                            let cur = firstLetters[idx]
+                            let badLeft = idx > 0 && transition(table, 0, firstLetters[idx - 1].id, cur.id) <= -7
+                            let badRight = (idx + 1 < firstLetters.count) && transition(table, 0, cur.id, firstLetters[idx + 1].id) <= -7
+                            if (badLeft && badRight) || (cur.prior < -22 && (badLeft || badRight)) {
+                                return true
+                            }
+                        }
+                        return false
+                    }
+                }()
+                if !hasWeakSeam && lm >= perCharFloor * first.text.count { return candidates }
+            }
+        }
+
+        // Fast-path for mid-syllable typing on long T9 input: when a long prefix (>= 8 digits)
+        // already segments cleanly as exact T9 syllables and the remaining 1..3 digits form a valid
+        // prefix of a Mandarin T9 syllable (e.g. typing `ni hao wo jin ti(an)`), the user is
+        // mid-syllable rather than making a typo — skip expensive full-span fuzzy DAG work.
+        if !exactCoversAll && locks.isEmpty && digits.count >= 10 {
+            let dChars = Array(digits)
+            let dn = dChars.count
+            var reach = [Bool](repeating: false, count: dn + 1)
+            reach[0] = true
+            var furthest = 0
+            for i in 0..<dn where reach[i] {
+                let maxL = min(6, dn - i)
+                for l in 1...maxL {
+                    let sub = String(dChars[i..<(i + l)])
+                    if byDigits[sub] != nil {
+                        if !reach[i + l] {
+                            reach[i + l] = true
+                            if i + l > furthest { furthest = i + l }
+                        }
+                    }
+                }
+            }
+            let tailLen = dn - furthest
+            if furthest >= 8 && (1...3).contains(tailLen) {
+                let tailStr = String(dChars[furthest..<dn])
+                let isValidDigitPrefix = byDigits.keys.contains { $0.hasPrefix(tailStr) }
+                if isValidDigitPrefix {
+                    return candidates
+                }
             }
         }
 
@@ -2508,6 +4599,8 @@ internal struct T9SentenceDecoder {
             let score: Int
             let tier: Int
             let charCount: Int
+            let editCount: Int
+            let fromUnifiedDAG: Bool
         }
 
         var bestByText: [String: TypoHit] = [:]
@@ -2516,12 +4609,107 @@ internal struct T9SentenceDecoder {
             bestByText[hit.text] = hit
         }
 
+        var exactUnifiedScore: Int? = nil
+
         data.withUnsafeBytes { bytes in
             let table = bytes.bindMemory(to: UInt32.self)
             let words = bytes.bindMemory(to: UInt64.self)
 
-            // Stage 1: Fast direct word-lattice 1-edit lookup (2-4 char dictionary words, ~0.05 ms).
-            if locks.isEmpty && latticeCount > 0 {
+            // Unified T9 Fault-Tolerant DAG (handles arbitrary lengths up to 76 digits and multiple edits
+            // in one single-pass Beam Search using the exact same WanxiangGrammar + WordEdge scoring).
+            let runUnifiedDAG = !exactCoversAll
+                || n <= 24
+                || (exactLM ?? Int.min) < -36 * max(1, primary?.text.count ?? 1)
+            if runUnifiedDAG {
+                let unifiedGraph = buildT9UnifiedFuzzyGraph(
+                    locks: locks,
+                    digits: digits,
+                    touches: alignedTouches,
+                    allowInitials: false,
+                    allowTypo: true
+                )
+                if !unifiedGraph.isEmpty, !isCancelled() {
+                    let wordGraph = buildWordEdgesUncached(locks: locks, digits: digits, charGraph: unifiedGraph, words: words)
+                    let dagBudget = exactCoversAll ? 90_000 : 220_000
+                    let dagHeuristic = exactCoversAll ? 55_000 : 140_000
+                    let dagBeam = exactCoversAll ? (n > 20 ? 10 : 12) : (n > 44 ? 14 : 18)
+                    let locksKey = locks.map(\.pinyin).joined(separator: ",")
+                    let personalVer = freqSnapshot?.version ?? 0
+                    let fuzzyBeamInfo: (locksKey: String, digits: String, personalVersion: Int)? =
+                        !digits.contains("'")
+                        ? (locksKey: "t9fuzzy:\(locksKey)", digits: digits, personalVersion: personalVer)
+                        : nil
+                    let (paths, _) = decode(
+                        unifiedGraph,
+                        wordGraph: wordGraph,
+                        native: [],
+                        context: context,
+                        freqSnapshot: freqSnapshot,
+                        grammar: Self.wanxiangGrammar,
+                        budgetLimit: dagBudget,
+                        heuristicBudgetLimit: dagHeuristic,
+                        beamWidthOverride: dagBeam,
+                        incrementalBeamInfo: fuzzyBeamInfo,
+                        isCancelled: isCancelled,
+                        table: table,
+                        words: words
+                    )
+                    // Capture the exact-path unified score from the SAME decoder & scoring system
+                    // so exact and edited paths are compared strictly apples-to-apples!
+                    for path in paths {
+                        let text = String(path.letters.map(\.char))
+                        if path.editCount == 0 {
+                            if exactUnifiedScore == nil || path.score > exactUnifiedScore! {
+                                exactUnifiedScore = path.score
+                            }
+                            continue
+                        }
+                        guard (2...24).contains(path.letters.count), !existing.contains(text) else { continue }
+                        let reading = path.letters.map(\.pinyin).joined(separator: " ")
+                        let tier = phraseTier(text)
+                        record(TypoHit(
+                            text: text,
+                            reading: reading,
+                            score: path.score,
+                            tier: tier,
+                            charCount: path.letters.count,
+                            editCount: path.editCount,
+                            fromUnifiedDAG: true
+                        ))
+                    }
+                }
+            }
+
+            // If exactCoversAll was true and the unified beam didn't retain a zero-edit path,
+            // explicitly compute the exact path's unified score so we NEVER compare against raw phraseScore.
+            if exactCoversAll && exactUnifiedScore == nil {
+                let exactGraph = edges(locks: locks, digits: digits)
+                if !exactGraph.isEmpty, !exactGraph[0].isEmpty {
+                    let exactWG = buildWordEdgesUncached(locks: locks, digits: digits, charGraph: exactGraph, words: words)
+                    let (exactPaths, _) = decode(
+                        exactGraph,
+                        wordGraph: exactWG,
+                        native: [],
+                        context: context,
+                        freqSnapshot: freqSnapshot,
+                        grammar: Self.wanxiangGrammar,
+                        budgetLimit: 120_000,
+                        heuristicBudgetLimit: 80_000,
+                        beamWidthOverride: 12,
+                        isCancelled: isCancelled,
+                        table: table,
+                        words: words
+                    )
+                    exactUnifiedScore = exactPaths.first?.score
+                }
+            }
+
+            // Stage 1: Fast direct word-lattice 1-edit lookup for short 2-4 char words (~0.05 ms).
+            // Runs when exact digits did not cover all, when top exact candidate is not a known word
+            // (`exactTier < 5`), or when unified DAG found nothing.
+            let runStage1All = (!exactCoversAll || bestByText.isEmpty)
+            let runStage1Neighbors = runStage1All || exactTier < 5
+            if runStage1Neighbors && locks.isEmpty && latticeCount > 0 && n <= 15 {
                 func considerWordLattice(_ variant: String, editPenalty: Int, minTier: Int) {
                     guard let key = Self.encodeDigitKey(variant[...]) else { return }
                     let hits = lookupWordLattice(key, digitsSlice: variant[...], in: words, limit: 4)
@@ -2531,150 +4719,21 @@ internal struct T9SentenceDecoder {
                         let lm = phraseScoreLocked(hit.letters, context: context, table: table, words: words)
                         let total = lm + hit.tier * 3 + personalWordBonus(text) + editPenalty
                         let reading = hit.letters.map(\.pinyin).joined(separator: " ")
-                        record(TypoHit(text: text, reading: reading, score: total, tier: hit.tier, charCount: hit.letters.count))
+                        record(TypoHit(text: text, reading: reading, score: total, tier: hit.tier, charCount: hit.letters.count, editCount: 1, fromUnifiedDAG: false))
                     }
                 }
 
-                // 1a. Adjacent-key substitution (邻键误触)
                 var buf = chars
                 for i in 0..<n {
                     let orig = chars[i]
                     let touch = i < alignedTouches.count ? alignedTouches[i] : nil
-                    for nb in Self.t9Neighbors[orig] ?? [] {
+                    for nb in Self.t9Neighbors[orig] ?? [] where (runStage1All || nb.isOrthogonal) {
                         buf[i] = nb.digit
                         let basePenalty = nb.isOrthogonal ? -14 : -24
                         let touchBonus = Self.touchAdjustment(for: touch, dx: nb.dx, dy: nb.dy)
-                        considerWordLattice(
-                            String(buf),
-                            editPenalty: basePenalty + touchBonus,
-                            minTier: nb.isOrthogonal ? 6 : 7
-                        )
+                        considerWordLattice(String(buf), editPenalty: basePenalty + touchBonus, minTier: nb.isOrthogonal ? 6 : 7)
                     }
                     buf[i] = orig
-                }
-
-                // 1b. Extra single digit (多按一位: double-tap or neighbor bounce)
-                if n >= 4 {
-                    for i in 0..<n {
-                        if i > 0 && chars[i] == chars[i - 1] { continue }
-                        let isDuplicate = (i + 1 < n && chars[i] == chars[i + 1])
-                        let isNeighborBounce = (i > 0 && Self.areT9Adjacent(chars[i], chars[i - 1]))
-                            || (i + 1 < n && Self.areT9Adjacent(chars[i], chars[i + 1]))
-                        let delPenalty = isDuplicate ? -12 : (isNeighborBounce ? -18 : -26)
-                        var reduced = chars
-                        reduced.remove(at: i)
-                        considerWordLattice(
-                            String(reduced),
-                            editPenalty: delPenalty,
-                            minTier: delPenalty >= -18 ? 6 : 7
-                        )
-                    }
-                }
-
-                // 1c. Missing single digit (少按一位)
-                if n <= 15 {
-                    let minInsertTier = (strength == .conservative) ? 8 : 7
-                    for i in 0...n {
-                        for d in Self.t9AllDigits {
-                            if i < n && chars[i] == d { continue }
-                            var expanded = chars
-                            expanded.insert(d, at: i)
-                            considerWordLattice(
-                                String(expanded),
-                                editPenalty: -22,
-                                minTier: minInsertTier
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Stage 2: Full-sentence 1-edit recovery for multi-word inputs or locked-prefix inputs.
-            let bestStage1 = bestByText.values.max(by: { $0.score < $1.score })
-            let needsSentenceRecovery = !locks.isEmpty || bestStage1 == nil || (n >= 8 && (bestStage1?.charCount ?? 0) < 3)
-            if needsSentenceRecovery && (n >= 6 || !locks.isEmpty) {
-                struct VariantCandidate {
-                    let digits: String
-                    let editPenalty: Int
-                    let priority: Int
-                }
-                var variants: [VariantCandidate] = []
-                var seenVariants = Set<String>([digits])
-
-                // 2a. Adjacent-key substitutions
-                var buf = chars
-                for i in 0..<n {
-                    let orig = chars[i]
-                    let touch = i < alignedTouches.count ? alignedTouches[i] : nil
-                    for nb in Self.t9Neighbors[orig] ?? [] {
-                        let touchBonus = Self.touchAdjustment(for: touch, dx: nb.dx, dy: nb.dy)
-                        if !nb.isOrthogonal && touchBonus <= 0 && n > 10 { continue }
-                        buf[i] = nb.digit
-                        let v = String(buf)
-                        guard seenVariants.insert(v).inserted, let minSyl = minSyllableCount(for: v) else { continue }
-                        let penalty = (nb.isOrthogonal ? -14 : -24) + touchBonus
-                        variants.append(VariantCandidate(digits: v, editPenalty: penalty, priority: penalty - minSyl * 6))
-                    }
-                    buf[i] = orig
-                }
-
-                // 2b. Extra single digit (deletions)
-                for i in 0..<n {
-                    if i > 0 && chars[i] == chars[i - 1] { continue }
-                    var reduced = chars
-                    reduced.remove(at: i)
-                    let v = String(reduced)
-                    guard v.count >= 3, seenVariants.insert(v).inserted, let minSyl = minSyllableCount(for: v) else { continue }
-                    let isDuplicate = (i + 1 < n && chars[i] == chars[i + 1])
-                    let isNeighborBounce = (i > 0 && Self.areT9Adjacent(chars[i], chars[i - 1]))
-                        || (i + 1 < n && Self.areT9Adjacent(chars[i], chars[i + 1]))
-                    let penalty = isDuplicate ? -12 : (isNeighborBounce ? -18 : -26)
-                    variants.append(VariantCandidate(digits: v, editPenalty: penalty, priority: penalty - minSyl * 6))
-                }
-
-                // 2c. Missing single digit (insertions) when substitutions + deletions found few paths.
-                if n <= 14 && variants.count < 3 {
-                    for i in 0...n {
-                        for d in Self.t9AllDigits {
-                            if i < n && chars[i] == d { continue }
-                            var expanded = chars
-                            expanded.insert(d, at: i)
-                            let v = String(expanded)
-                            guard seenVariants.insert(v).inserted, let minSyl = minSyllableCount(for: v),
-                                  minSyl <= (n + 2) / 2 else { continue }
-                            let penalty = -22
-                            variants.append(VariantCandidate(digits: v, editPenalty: penalty, priority: penalty - minSyl * 6))
-                        }
-                    }
-                }
-
-                variants.sort { $0.priority > $1.priority }
-                for variant in variants.prefix(4) {
-                    if isCancelled() { return }
-                    let graph = edges(locks: locks, digits: variant.digits)
-                    guard !graph.isEmpty, !graph[0].isEmpty else { continue }
-                    let wordGraph = buildWordEdgesUncached(locks: locks, digits: variant.digits, charGraph: graph, words: words)
-                    let (paths, _) = decode(
-                        graph,
-                        wordGraph: wordGraph,
-                        native: [],
-                        context: context,
-                        freqSnapshot: freqSnapshot,
-                        budgetLimit: 48_000,
-                        heuristicBudgetLimit: 40_000,
-                        isCancelled: isCancelled,
-                        table: table,
-                        words: words
-                    )
-                    guard let topPath = paths.first, (2...20).contains(topPath.letters.count) else { continue }
-                    let text = String(topPath.letters.map(\.char))
-                    guard !existing.contains(text) else { continue }
-                    let effective = topPath.score + variant.editPenalty
-                    let minBar = -30 * topPath.letters.count - 20
-                    guard effective >= minBar else { continue }
-                    let reading = topPath.letters.map(\.pinyin).joined(separator: " ")
-                    let tier = phraseTier(text)
-                    record(TypoHit(text: text, reading: reading, score: effective, tier: tier, charCount: topPath.letters.count))
                 }
             }
         }
@@ -2682,43 +4741,35 @@ internal struct T9SentenceDecoder {
         let ordered = bestByText.values.sorted { $0.score > $1.score }
         guard let best = ordered.first else { return candidates }
 
-        let exactEffectiveScore: Int? = exactCoversAll
+        let exactFallbackScore: Int? = exactCoversAll
             ? exactLM.map { $0 + exactTier * 3 }
-            : (primary?.isT9Abbreviation == true
-                ? primary.flatMap { cand in
-                    phraseScore(cand.text, context: context).map { $0 + phraseTier(cand.text) * 3 - 18 }
-                }
-                : nil)
+            : nil
 
         var result = candidates
         var added = 0
         var promotedFirst = false
+        let maxTypoInsert = (exactCoversAll && (primary?.text.count ?? 0) >= 5) ? 1 : 3
         for hit in ordered {
-            guard added < 2 else { break }
-            if hit.score < best.score - 22 { break }
-            if hit.tier < 6 && hit.score < -32 * hit.charCount - 18 { continue }
+            guard added < maxTypoInsert else { break }
+            if hit.score < best.score - 28 { break }
 
             let promote: Bool
-            if exactCoversAll, let exactScore = exactEffectiveScore {
-                let promoteMargin = (strength == .enhanced) ? 18 : 26
-                let secondaryMargin = (strength == .enhanced) ? 4 : 8
-                if added == 0 && hit.score >= exactScore + promoteMargin {
+            if exactCoversAll {
+                // Strict exact-path protection using apples-to-apples scoring!
+                let baselineScore = hit.fromUnifiedDAG ? exactUnifiedScore : exactFallbackScore
+                guard let exactScore = baselineScore else { continue }
+                let maxEdits = strength == .enhanced ? 2 : 1
+                let promoteMargin = strength == .enhanced ? 26 : 34
+                let secondaryMargin = strength == .enhanced ? 8 : 12
+                if added == 0 && hit.editCount <= maxEdits && hit.score >= exactScore + promoteMargin {
                     promote = true
-                } else if hit.score >= exactScore + secondaryMargin {
-                    promote = false
-                } else {
-                    continue
-                }
-            } else if primary?.isT9Abbreviation == true, let abbrevScore = exactEffectiveScore {
-                if added == 0 && strength != .conservative && hit.score >= abbrevScore + 6 {
-                    promote = true
-                } else if hit.score >= abbrevScore - 10 {
+                } else if hit.editCount <= maxEdits + 1 && hit.score >= exactScore + secondaryMargin {
                     promote = false
                 } else {
                     continue
                 }
             } else {
-                // Exact typed digits could not form a full-coverage reading.
+                // Exact typed digits could not form a full-coverage reading (e.g. adjacent mistap or transposed digits).
                 if added == 0 {
                     if strength == .conservative {
                         promote = candidates.isEmpty || (primary?.text.count ?? 0) < hit.charCount
@@ -2748,155 +4799,6 @@ internal struct T9SentenceDecoder {
             added += 1
         }
         return result
-    }
-
-    func rank(
-        _ candidates: [Candidate],
-        locks: [T9LockedSegment],
-        digits: String,
-        context: Context = .sentenceStart,
-        freqSnapshot: T9PersonalFrequencyStore.DecodeSnapshot? = nil,
-        predSnapshot: PersonalPredictionStore.DecodeSnapshot? = nil,
-        isCancelled: () -> Bool = { false },
-        onFullPaths: (([Candidate]) -> Void)?
-    ) -> [Candidate] {
-        guard !isCancelled() else { return candidates }
-        let first = candidates[0]
-        let native = first.text.compactMap { byChar[$0] }
-        let nativeIsKnownPhrase = knownPhrase(native[...])
-        let nativeAllowsParticleUpgrade: Bool = {
-            guard nativeIsKnownPhrase, native.count >= 2, let last = native.last,
-                  let rule = Self.sentenceFinalParticles[last.pinyin],
-                  !rule.accepted.contains(last.char) else { return false }
-            let prefix = Array((context.letters + native.dropLast()).suffix(3))
-            return data.withUnsafeBytes { bytes in
-                !hasFrequentNonParticleCompoundEnding(
-                    prefix: prefix,
-                    tailPinyin: last.pinyin,
-                    rule: rule,
-                    table: bytes.bindMemory(to: UInt32.self),
-                    words: bytes.bindMemory(to: UInt64.self)
-                )
-            }
-        }()
-        guard native.count == first.text.count, !nativeIsKnownPhrase || nativeAllowsParticleUpgrade else { return candidates }
-        let locksKey = locks.map(\.pinyin).joined(separator: "'")
-        let contextKey = (context.older << 13) ^ context.last
-        let personalVersion = (freqSnapshot?.version ?? 0) &* 31 &+ (predSnapshot?.version ?? 0)
-        let cacheKey = T9DecodeCache.DecodeKey(
-            locksKey: locksKey,
-            digits: digits,
-            contextKey: contextKey,
-            nativeText: first.text,
-            personalVersion: personalVersion
-        )
-
-        let final: [Path]
-        let baseline: Int
-        if let cached = cache.lookup(cacheKey) {
-            final = cached.paths
-            baseline = cached.baseline
-        } else {
-            let graph = edges(locks: locks, digits: digits)
-            guard !graph.isEmpty, !graph[0].isEmpty else { return candidates }
-            let computed = data.withUnsafeBytes { bytes in
-                let table = bytes.bindMemory(to: UInt32.self)
-                let words = bytes.bindMemory(to: UInt64.self)
-                let wordGraph = buildWordEdges(
-                    locks: locks,
-                    digits: digits,
-                    charGraph: graph,
-                    words: words,
-                    freqSnapshot: freqSnapshot
-                )
-                return decode(
-                    graph,
-                    wordGraph: wordGraph,
-                    native: native,
-                    context: context,
-                    freqSnapshot: freqSnapshot,
-                    predSnapshot: predSnapshot,
-                    isCancelled: isCancelled,
-                    table: table,
-                    words: words
-                )
-            }
-            guard !isCancelled() else { return candidates }
-            final = computed.0
-            baseline = computed.1
-            cache.store(cacheKey, value: (final, baseline))
-        }
-
-        onFullPaths?(sentencePaths(final))
-        guard let best = final.first else { return candidates }
-        var ranked = candidates
-        var added = 0
-        var topSynthesizedPath: Path?
-        for path in final {
-            guard added < 3, path.score >= max(best.score, baseline) - 20 else { break }
-            guard (3...24).contains(path.letters.count) else { continue }
-            let text = String(path.letters.map(\.char))
-            guard !ranked.contains(where: { $0.text == text }) else { continue }
-            let reading = path.letters.map(\.pinyin).joined(separator: " ")
-            // Keep close calls and established multi-character phrases in Rime's order.
-            let brokenStrong2 = breaksStrongTwoCharWord(native, replacement: text)
-            let lengthSlack = max(0, native.count - 5) * tuning.lengthSlackPerChar
-            let margin: Int
-            if !nativeAllowsParticleUpgrade && breaksPhrase(native, replacement: text) {
-                margin = tuning.marginPhrase + lengthSlack
-            } else if !nativeAllowsParticleUpgrade && brokenStrong2 {
-                margin = tuning.marginStrong2 + lengthSlack
-            } else {
-                margin = tuning.marginPlain + lengthSlack
-            }
-            let promote = added == 0 && path.score >= baseline + margin
-            ranked.insert(Candidate(index: Candidate.sentenceIndex - added, text: text, comment: reading),
-                          at: promote ? 0 : min(1 + added, ranked.count))
-            if added == 0 && promote {
-                topSynthesizedPath = path
-            }
-            added += 1
-        }
-
-        // Attach natural 2..4 char prefix partial-commit candidates derived from the winning sentence
-        // so users can commit the front phrase of a long T9 sentence and continue decoding the rest.
-        if let topPath = topSynthesizedPath, topPath.letters.count >= 4 {
-            let prefixes = sentencePrefixCandidates(from: topPath, minPrefixLen: max(2, locks.count), existing: ranked)
-            if !prefixes.isEmpty {
-                let insertBase = min(1 + added, ranked.count)
-                for (offset, pref) in prefixes.enumerated() {
-                    ranked.insert(pref, at: min(insertBase + offset, ranked.count))
-                }
-            }
-        }
-        return ranked
-    }
-
-    private func sentencePrefixCandidates(from path: Path, minPrefixLen: Int, existing: [Candidate]) -> [Candidate] {
-        let letters = path.letters
-        let existingTexts = Set(existing.map(\.text))
-        var candidates: [(text: String, reading: String, tier: Int, len: Int)] = []
-        let maxPrefix = min(4, letters.count - 1)
-        let lowerBound = max(2, minPrefixLen)
-        guard maxPrefix >= lowerBound else { return [] }
-        for len in lowerBound...maxPrefix {
-            let slice = letters[0..<len]
-            let text = String(slice.map(\.char))
-            guard !existingTexts.contains(text) else { continue }
-            let tier = phraseTier(text)
-            guard tier >= 5 else { continue }
-            let reading = slice.map(\.pinyin).joined(separator: " ")
-            candidates.append((text, reading, tier, len))
-        }
-        // Prefer natural 2-3 char lead words with high frequency.
-        candidates.sort { a, b in
-            let scoreA = a.tier + (a.len == 2 ? 2 : (a.len == 3 ? 1 : 0))
-            let scoreB = b.tier + (b.len == 2 ? 2 : (b.len == 3 ? 1 : 0))
-            return scoreA > scoreB
-        }
-        return candidates.prefix(2).enumerated().map { idx, item in
-            Candidate(index: Candidate.sentencePrefixIndex - idx, text: item.text, comment: item.reading)
-        }
     }
 
     /// Selects up to 12 paths for SentenceRecall (on-device Transformer reranking),
@@ -2962,6 +4864,7 @@ internal struct T9SentenceDecoder {
                 }
             }
             let (paths, _) = decode(graph, wordGraph: wordGraph, native: native, context: history,
+                                     grammar: Self.wanxiangGrammar,
                                      table: bytes.bindMemory(to: UInt32.self), words: words)
             return sentencePaths(paths)
         }
@@ -3023,35 +4926,6 @@ internal struct T9SentenceDecoder {
             }
         }
         return dp[n]
-    }
-
-    private func breaksStrongTwoCharWord(_ native: [Letter], replacement: String) -> Bool {
-        guard native.count >= 2 else { return false }
-        return data.withUnsafeBytes { bytes in
-            let table = bytes.bindMemory(to: UInt32.self)
-            let words = bytes.bindMemory(to: UInt64.self)
-            for start in 0..<(native.count - 1) {
-                let a = native[start]
-                let b = native[start + 1]
-                let key = (UInt64(a.id) << 12) | UInt64(b.id)
-                if phraseTier(key, in: words) >= 8,
-                   transition(table, 0, a.id, b.id) >= 16 {
-                    let pair = String([a.char, b.char])
-                    if !replacement.contains(pair) { return true }
-                }
-            }
-            return false
-        }
-    }
-
-    private func breaksPhrase(_ native: [Letter], replacement: String) -> Bool {
-        for length in 3...min(5, native.count) {
-            for start in 0...(native.count - length) {
-                let slice = native[start..<(start + length)]
-                if knownPhrase(slice), !replacement.contains(String(slice.map(\.char))) { return true }
-            }
-        }
-        return false
     }
 }
 

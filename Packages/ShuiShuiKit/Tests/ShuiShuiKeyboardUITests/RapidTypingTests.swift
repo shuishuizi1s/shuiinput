@@ -738,6 +738,19 @@ extension RapidTypingTests {
         }
         try tap("quickSettings.style.toggle")
         XCTAssertEqual(prefs.visualStyle, .nativePrecision)
+
+        // Toggle traditional Chinese, emoji candidates, and mixed English quick tiles.
+        let initialTraditional = prefs.traditionalChinese
+        try tap("quickSettings.traditional.toggle")
+        XCTAssertEqual(prefs.traditionalChinese, !initialTraditional)
+
+        let initialEmoji = prefs.enableEmojiCandidates
+        try tap("quickSettings.emoji.toggle")
+        XCTAssertEqual(prefs.enableEmojiCandidates, !initialEmoji)
+
+        let initialMixed = prefs.mixedEnglishInput
+        try tap("quickSettings.mixedEnglish.toggle")
+        XCTAssertEqual(prefs.mixedEnglishInput, !initialMixed)
     }
 
     @MainActor

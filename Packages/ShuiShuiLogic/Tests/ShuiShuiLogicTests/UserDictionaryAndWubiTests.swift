@@ -59,11 +59,22 @@ final class UserDictionaryAndWubiTests: XCTestCase {
         )
         XCTAssertTrue(engine.selectSchema("mac_wubi_lookup"))
 
+        let zOnly = engine.processASCII(UInt32(UnicodeScalar("z").value))
+        XCTAssertEqual(zOnly.preedit, "z")
+        XCTAssertTrue(zOnly.candidates.isEmpty)
+
         let state = engine.replaceComposition(with: "znihao")
         XCTAssertEqual(state.preedit, "znihao")
         let nihao = try XCTUnwrap(state.candidates.first(where: { $0.text == "你好" }))
         XCTAssertEqual(nihao.comment, "wqvb")
-        let committed = engine.selectCandidate(at: nihao.index)
+
+        let niState = engine.replaceComposition(with: "zni")
+        let ni = try XCTUnwrap(niState.candidates.first(where: { $0.text == "你" }))
+        XCTAssertEqual(ni.comment, "wq wqi wqiy")
+
+        _ = engine.replaceComposition(with: "znihao")
+        let nihaoAgain = try XCTUnwrap(engine.replaceComposition(with: "znihao").candidates.first(where: { $0.text == "你好" }))
+        let committed = engine.selectCandidate(at: nihaoAgain.index)
         XCTAssertEqual(committed.committedText, "你好")
         XCTAssertFalse(committed.isComposing)
     }

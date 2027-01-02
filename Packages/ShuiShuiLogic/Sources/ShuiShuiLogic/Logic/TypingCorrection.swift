@@ -15,8 +15,9 @@ public enum CorrectionStrength: String, CaseIterable, Sendable {
     public var pinyinSchema: String {
         switch self {
         case .off: return "shuishui_pinyin"
-        case .conservative: return "shuishui_pinyin_typo"
-        case .standard, .enhanced: return "shuishui_pinyin_smart"
+        case .conservative: return "shuishui_pinyin_conservative"
+        case .standard: return "shuishui_pinyin_smart"
+        case .enhanced: return "shuishui_pinyin_typo"
         }
     }
 }
@@ -49,5 +50,36 @@ public struct LetterTouch: Equatable, Sendable {
         guard max(abs(dx), abs(dy)) <= 1 else { return nil }
         let projection = ((point?.x ?? 0) * dx + (point?.y ?? 0) * dy) / (dx * dx + dy * dy)
         return min(1, max(-1, projection * 2))
+    }
+
+    /// Continuous 2D anisotropic Gaussian log-likelihood ratio:
+    /// `log P(point | target) - log P(point | typed)`.
+    /// Evaluates to `0.0` at the midpoint boundary between `typed` and `target`,
+    /// negative when centered on or away from `target`, and `nil` if not QWERTY neighbors.
+    /// When `touchOffsets` is provided, each key's learned habitual finger landing bias is
+    /// subtracted from the distribution mean for both `typed` and `target`.
+    static func gaussianLogLikelihoodRatio(
+        from typed: UInt8,
+        to target: UInt8,
+        at point: Self?,
+        touchOffsets: TouchOffsetLearner.Snapshot = .empty,
+        sigmaX: Double = 0.42,
+        sigmaY: Double = 0.48
+    ) -> Double? {
+        guard let point, let a = positions[typed], let b = positions[target] else { return nil }
+        let dx = b.0 - a.0
+        let dy = b.1 - a.1
+        guard max(abs(dx), abs(dy)) <= 1.01, (dx != 0 || dy != 0) else { return nil }
+        let typedBias = touchOffsets.effectiveOffset(for: typed)
+        let targetBias = touchOffsets.effectiveOffset(for: target)
+        let invVarX = 1.0 / (sigmaX * sigmaX)
+        let invVarY = 1.0 / (sigmaY * sigmaY)
+        let tx = point.x - typedBias.x
+        let ty = point.y - typedBias.y
+        let distTypedSq = tx * tx * invVarX + ty * ty * invVarY
+        let errX = point.x - (dx + targetBias.x)
+        let errY = point.y - (dy + targetBias.y)
+        let distTargetSq = errX * errX * invVarX + errY * errY * invVarY
+        return 0.5 * (distTypedSq - distTargetSq)
     }
 }

@@ -73,15 +73,41 @@ public enum PinyinScheme: String, CaseIterable, Codable, Sendable {
     }
 }
 
+public enum CandidateSource: Equatable, Hashable, Sendable {
+    case normal
+    case t9Sentence
+    case t9StandaloneFull
+    case t9SentencePrefix
+    case t9Abbreviation
+    case t9TypoCorrection
+    case t9Emoji
+    case sentenceFinalParticle
+
+    internal static func inferred(from index: Int) -> CandidateSource {
+        switch index {
+        case -9003 ... -9000: return .t9Sentence
+        case -9015 ... -9010: return .t9Abbreviation
+        case -9032 ... -9030, -39_999 ... -20_000: return .t9SentencePrefix
+        case -9042 ... -9040: return .t9TypoCorrection
+        case -9050: return .sentenceFinalParticle
+        case -9099 ... -9060: return .t9Emoji
+        case -19_999 ... -10_000: return .t9StandaloneFull
+        default: return .normal
+        }
+    }
+}
+
 public struct Candidate: Equatable, Hashable, Sendable {
     public let index: Int
     public let text: String
     public let comment: String?
+    public let source: CandidateSource
 
-    public init(index: Int, text: String, comment: String? = nil) {
+    public init(index: Int, text: String, comment: String? = nil, source: CandidateSource? = nil) {
         self.index = index
         self.text = text
         self.comment = comment
+        self.source = source ?? CandidateSource.inferred(from: index)
     }
 }
 

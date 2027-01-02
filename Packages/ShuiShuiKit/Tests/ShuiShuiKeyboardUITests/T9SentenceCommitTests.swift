@@ -47,12 +47,10 @@ final class T9SentenceCommitTests: XCTestCase {
             XCTAssertEqual(proxy.text, expected, digits)
             XCTAssertFalse(root.composition.isComposing)
         }
-        // Lightweight T9 typo tolerance: adjacent mistap, extra digit, and missing digit.
+        // Lightweight T9 typo tolerance: adjacent mistap.
         prefs.enableT9TouchCorrection = true
         for (digits, expected, preedit) in [
             ("65426", "你好", "ni hao"),
-            ("644426", "你好", "ni hao"),
-            ("546846", "今天", "jin tian"),
         ] {
             proxy.text = ""
             for digit in digits {

@@ -12,7 +12,9 @@ public protocol KeyboardLayoutActionDelegate: AnyObject {
     func layoutCanActivateSpaceTrackpad() -> Bool
     func layoutDidActivateSpaceTrackpad()
     func layoutDidMoveCursor(delta: Int)
+    func layoutIsDeletingCommittedText() -> Bool
     func layoutDidDeleteSingle()
+    func layoutDidDeleteCommittedRepeat()
     func layoutDidDeleteClearAll()
     func layoutDidUndoDeleteClear()
     func layoutDidTapReturn()
@@ -37,6 +39,8 @@ public extension KeyboardLayoutActionDelegate {
     }
 
     func layoutDidActivateSpaceTrackpad() {}
+    func layoutIsDeletingCommittedText() -> Bool { false }
+    func layoutDidDeleteCommittedRepeat() { layoutDidDeleteSingle() }
     func layoutDidUndoDeleteClear() {}
 }
 
@@ -72,6 +76,61 @@ public class BaseTouchKeyboardView: UIView {
     }
 
     @MainActor
+    private final class LinearDeleteDisplayDriver: NSObject {
+        private nonisolated(unsafe) var displayLink: CADisplayLink?
+        private var repeatStartedAt: CFTimeInterval = 0
+        private var lastTimestamp: CFTimeInterval = 0
+        private var accumulator: Double = 0
+        private let onStep: (Int) -> Void
+
+        init(onStep: @escaping (Int) -> Void) {
+            self.onStep = onStep
+            super.init()
+        }
+
+        func start() {
+            stop()
+            repeatStartedAt = 0
+            lastTimestamp = 0
+            accumulator = 0
+            let link = CADisplayLink(target: self, selector: #selector(handleTick(_:)))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+
+        func stop() {
+            displayLink?.invalidate()
+            displayLink = nil
+            repeatStartedAt = 0
+            lastTimestamp = 0
+            accumulator = 0
+        }
+
+        @objc private func handleTick(_ link: CADisplayLink) {
+            let now = link.timestamp
+            if lastTimestamp == 0 {
+                repeatStartedAt = now
+                lastTimestamp = now
+                return
+            }
+            let dt = min(max(now - lastTimestamp, 0), 0.05)
+            lastTimestamp = now
+            guard dt > 0 else { return }
+            let elapsed = max(0, now - repeatStartedAt)
+            let rate = TouchGestureStateMachine.committedDeleteRate(repeatElapsed: elapsed)
+            accumulator += rate * dt
+            let steps = min(Int(accumulator), 2)
+            guard steps > 0 else { return }
+            accumulator -= Double(steps)
+            onStep(steps)
+        }
+
+        deinit {
+            displayLink?.invalidate()
+        }
+    }
+
+    @MainActor
     private final class KeyTouch {
         let sequenceNumber: Int
         var keyID: String
@@ -85,6 +144,7 @@ public class BaseTouchKeyboardView: UIView {
         var spaceTrackpadLastX: CGFloat = 0
         var longPressTimer: Timer?
         var deleteRepeatTimer: Timer?
+        var deleteLinearDriver: LinearDeleteDisplayDriver?
         var deleteBeganX: CGFloat = 0
         var deleteMinSwipeX: CGFloat = 0
         var deleteDidSwipeClear = false
@@ -96,6 +156,13 @@ public class BaseTouchKeyboardView: UIView {
             self.keyID = keyID
             self.kind = kind
             self.beganAt = beganAt
+        }
+
+        func stopDeleteRepeat() {
+            deleteRepeatTimer?.invalidate()
+            deleteRepeatTimer = nil
+            deleteLinearDriver?.stop()
+            deleteLinearDriver = nil
         }
     }
 
@@ -281,12 +348,56 @@ public class BaseTouchKeyboardView: UIView {
         )
     }
 
+    private func executeCommittedDeleteRepeat(for keyID: String) {
+        if let actionDelegate {
+            actionDelegate.layoutDidDeleteCommittedRepeat()
+        } else {
+            executePrimaryAction(for: keyID)
+        }
+    }
+
+    private func startLinearCommittedDelete(for press: KeyTouch, touchID: ObjectIdentifier) {
+        press.stopDeleteRepeat()
+        haptic.triggerDeleteRepeat(hapticsEnabled: hapticsEnabled, hapticStrength: hapticStrength)
+        executeCommittedDeleteRepeat(for: press.keyID)
+        guard activeTouches[touchID] === press, !isHidden else { return }
+        let driver = LinearDeleteDisplayDriver { [weak self, weak press] steps in
+            guard let self, let press,
+                  self.activeTouches[touchID] === press,
+                  !self.isHidden else {
+                press?.stopDeleteRepeat()
+                return
+            }
+            guard self.actionDelegate?.layoutIsDeletingCommittedText() == true else {
+                press.stopDeleteRepeat()
+                let duration = ProcessInfo.processInfo.systemUptime - press.beganAt
+                self.scheduleDeleteRepeat(
+                    for: press,
+                    touchID: touchID,
+                    after: TouchGestureStateMachine.deleteRepeatInterval(heldDuration: duration)
+                )
+                return
+            }
+            self.haptic.triggerDeleteRepeat(hapticsEnabled: self.hapticsEnabled, hapticStrength: self.hapticStrength)
+            for _ in 0..<steps {
+                guard self.activeTouches[touchID] === press, !self.isHidden else { break }
+                self.executeCommittedDeleteRepeat(for: press.keyID)
+            }
+        }
+        press.deleteLinearDriver = driver
+        driver.start()
+    }
+
     private func scheduleDeleteRepeat(for press: KeyTouch, touchID: ObjectIdentifier, after delay: TimeInterval) {
         press.deleteRepeatTimer?.invalidate()
         let timer = Timer(timeInterval: delay, repeats: false) { [weak self, weak press] timer in
             Task { @MainActor in
                 guard let self, let press, press.deleteRepeatTimer === timer,
                       self.activeTouches[touchID] === press, !self.isHidden else { return }
+                if self.actionDelegate?.layoutIsDeletingCommittedText() == true {
+                    self.startLinearCommittedDelete(for: press, touchID: touchID)
+                    return
+                }
                 self.haptic.triggerDeleteRepeat(hapticsEnabled: self.hapticsEnabled, hapticStrength: self.hapticStrength)
                 self.executePrimaryAction(for: press.keyID)
                 guard press.deleteRepeatTimer === timer, self.activeTouches[touchID] === press else { return }
@@ -314,8 +425,7 @@ public class BaseTouchKeyboardView: UIView {
                 press.deleteDidTriggerSwipeAction = true
                 press.deleteShowingSwipeHint = false
                 press.deleteMinSwipeX = x
-                press.deleteRepeatTimer?.invalidate()
-                press.deleteRepeatTimer = nil
+                press.stopDeleteRepeat()
                 haptic.triggerCursorStep(hapticsEnabled: hapticsEnabled)
                 showDeleteStatusPill(
                     symbolName: "arrow.uturn.backward",
@@ -408,8 +518,8 @@ public class BaseTouchKeyboardView: UIView {
             let initialKind = gestureKind(for: keyID)
             let feedbackKind: KeyFeedbackKind = switch initialKind {
             case .delete: .delete
-            case .custom: .modifier
-            case .character, .directionalCharacter, .space: .character
+            case .custom, .space: .modifier
+            case .character, .directionalCharacter: .character
             }
             keyViews[keyID]?.isPressed = true
             haptic.triggerKeyTap(
@@ -648,8 +758,7 @@ public class BaseTouchKeyboardView: UIView {
         guard let press = activeTouches.removeValue(forKey: touchID) else { return }
         press.longPressTimer?.invalidate()
         press.longPressTimer = nil
-        press.deleteRepeatTimer?.invalidate()
-        press.deleteRepeatTimer = nil
+        press.stopDeleteRepeat()
         if press.spaceTrackpadActive {
             press.spaceTrackpadActive = false
             keyViews[press.keyID]?.setTrackpadLabelShift(0, animated: true)
@@ -685,8 +794,7 @@ public class BaseTouchKeyboardView: UIView {
         for press in activeTouches.values {
             press.longPressTimer?.invalidate()
             press.longPressTimer = nil
-            press.deleteRepeatTimer?.invalidate()
-            press.deleteRepeatTimer = nil
+            press.stopDeleteRepeat()
             if press.spaceTrackpadActive {
                 press.spaceTrackpadActive = false
                 setSpaceTrackpadVisual(active: false, keyID: press.keyID)
@@ -1633,7 +1741,12 @@ public final class QwertyKeyboardView: BaseTouchKeyboardView {
     }
 
     override func guardedHitKeyIDs() -> Set<String> {
-        [returnID, langID, symID, shiftID]
+        var guarded: Set<String> = [returnID, langID, symID, shiftID]
+        if !composingText.isEmpty {
+            guarded.insert(spaceID)
+            guarded.insert(deleteID)
+        }
+        return guarded
     }
 
     override func verticalThumbBias() -> Double {

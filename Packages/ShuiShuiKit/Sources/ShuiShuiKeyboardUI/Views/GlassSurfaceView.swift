@@ -324,7 +324,7 @@ public final class GlassSurfaceView: UIView {
                     rawBorderW = theme.functionKeyBorderWidth
                     borderColor = UIColor(theme.keyBorder).withAlphaComponent(theme.keyBorderAlpha)
                 } else {
-                    rawBorderW = isPressed && theme.style == .pianoBW ? theme.functionKeyBorderWidth : theme.keyBorderWidth
+                    rawBorderW = theme.keyBorderWidth
                     borderColor = UIColor(theme.keyBorder).withAlphaComponent(theme.keyBorderAlpha)
                 }
                 if rawBorderW > 0 && theme.keyBorderAlpha > 0 {

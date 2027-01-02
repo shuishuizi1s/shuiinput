@@ -687,6 +687,26 @@ public enum URLInputMatcher {
         }
     }
 
+    /// Returns email domain suffix candidates when the committed text immediately before the cursor
+    /// ends with `<local-part>@` (or bare `@` after digits/letters), useful in English mode, T9, or
+    /// after tapping `@` from the symbol drawer.
+    public static func emailSuffixCandidates(afterAtBeforeCursor beforeCursor: String, limit: Int = 8) -> [Candidate] {
+        guard limit > 0, beforeCursor.hasSuffix("@") else { return [] }
+        let stem = String(beforeCursor.dropLast())
+        // Require a valid email local-part character right before `@` so `@someone` mentions don't spam,
+        // while `123456@` or `alice@` immediately gets domain completions.
+        guard let prev = stem.unicodeScalars.last,
+              (48...57).contains(prev.value)
+                || (65...90).contains(prev.value)
+                || (97...122).contains(prev.value)
+                || prev.value == 46 || prev.value == 45 || prev.value == 95 else {
+            return []
+        }
+        return emailDomains.prefix(limit).enumerated().map { offset, domain in
+            Candidate(index: Candidate.urlBaseIndex - offset, text: domain)
+        }
+    }
+
     private static func isCompleteDomain(_ lowerHost: String) -> Bool {
         guard !lowerHost.isEmpty, !lowerHost.hasSuffix(".") else { return false }
         if famousDomainSet.contains(lowerHost) { return true }

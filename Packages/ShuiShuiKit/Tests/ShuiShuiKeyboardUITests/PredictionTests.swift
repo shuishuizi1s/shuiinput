@@ -72,7 +72,6 @@ final class PredictionTests: XCTestCase {
             root.layoutDidTapSpace()
             XCTAssertEqual(proxy.text, "今天")
             root.documentDidChange()
-            await root.pendingPrediction?.value
             root.topBarDidSelectCandidate(at: -200)
             root.topBarDidSelectCandidate(at: -200)
             XCTAssertEqual(proxy.text, "今天天气真好")
@@ -281,6 +280,20 @@ final class PredictionTests: XCTestCase {
         root.layoutIfNeeded()
         XCTAssertEqual(root.topBarCandidatesForTesting.first?.text, "露营")
         withExtendedLifetime(window) {}
+    }
+
+    func testOnDeviceShuiNextModelLoadsAndGeneratesPredictions() async {
+        let model = DeviceLanguageModel(memoryAvailable: { true })
+        await model.warmUp()
+        let loaded = await model.isLoaded
+        XCTAssertTrue(loaded, "Expected bundled ShuiNext.mlmodelc to load on iOS")
+
+        let base = [Candidate(index: -200, text: "的"), Candidate(index: -201, text: "了")]
+        let ranked = await model.rank(base, context: "我们今天去", for: .prediction)
+        XCTAssertFalse(ranked.isEmpty)
+        await model.unload()
+        let unloaded = await model.isLoaded
+        XCTAssertFalse(unloaded)
     }
 }
 

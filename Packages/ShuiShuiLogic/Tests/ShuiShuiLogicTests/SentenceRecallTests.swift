@@ -22,16 +22,7 @@ final class SentenceRecallTests: XCTestCase {
         XCTAssertEqual(state.expandedCandidates([first, prefix]), [winner, first, prefix])
     }
 
-    func testExactPathsOnlyAndLocks() throws {
-        let session = T9PinyinSession()
-        for ch in T9PinyinSession.digits(for: "wo zai lou xia deng ni") { session.appendDigit(ch) }
-        let native = Candidate(index: 0, text: "我在楼下的秘密", comment: "wo zai lou xia de mi mi")
-        var paths = [Candidate]()
-        let local = session.rankedCandidates([native], onFullPaths: { paths = $0 })
-        let pool = session.sentencePool(visible: local, paths: paths)
-        XCTAssertTrue(pool.prefix(6).contains { $0.text == "我在楼下等你" })
-        XCTAssertEqual(pool.first, local.first)
-        XCTAssertEqual(Set(pool.map(\.index)).count, pool.count)
+    func testSentencePoolRejectsSplitAndLockedSessions() throws {
         let split = T9PinyinSession()
         split.appendDigit("6")
         split.appendSegmentSeparator()

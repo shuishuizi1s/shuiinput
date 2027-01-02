@@ -149,6 +149,17 @@ final class ShuiShuiLogicTests: XCTestCase {
                              TouchGestureStateMachine.deleteRepeatInterval(heldDuration: 1.0))
         XCTAssertGreaterThan(TouchGestureStateMachine.deleteRepeatInterval(heldDuration: 1.0),
                              TouchGestureStateMachine.deleteRepeatInterval(heldDuration: 2.5))
+
+        // Linear committed-text delete rate check
+        let r0 = TouchGestureStateMachine.committedDeleteRate(repeatElapsed: 0.0)
+        let rMid = TouchGestureStateMachine.committedDeleteRate(repeatElapsed: 0.8)
+        let rEnd = TouchGestureStateMachine.committedDeleteRate(repeatElapsed: 1.6)
+        let rClamped = TouchGestureStateMachine.committedDeleteRate(repeatElapsed: 3.0)
+        XCTAssertEqual(r0, 10.0, accuracy: 1e-6)
+        XCTAssertEqual(rMid, 22.0, accuracy: 1e-6)
+        XCTAssertEqual(rEnd, 34.0, accuracy: 1e-6)
+        XCTAssertEqual(rClamped, rEnd, accuracy: 1e-6)
+        XCTAssertEqual(TouchGestureStateMachine.committedDeleteRate(repeatElapsed: -0.5), r0, accuracy: 1e-6)
     }
 
     func testT9DirectionalLongPressOptionsMapping() {
@@ -323,6 +334,26 @@ final class ShuiShuiLogicTests: XCTestCase {
         XCTAssertEqual(numSpace?.row, 1)
         XCTAssertEqual(numSpace?.col, 4)
         XCTAssertEqual(numSpace?.isFunctionStyle, true)
+    }
+
+    func testQwertySymbolPageSpecAndSentenceBreakRule() {
+        let zhNumbers = LayoutDefinitions.qwertySymbolPageSpec(page: .numbers, isEnglish: false)
+        XCTAssertEqual(zhNumbers.row0, ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"])
+        XCTAssertEqual(zhNumbers.row1.count, 10)
+        XCTAssertEqual(zhNumbers.toggleTitle, "#+=")
+
+        let zhMore = LayoutDefinitions.qwertySymbolPageSpec(page: .more, isEnglish: false)
+        XCTAssertEqual(zhMore.row0, ["【", "】", "{", "}", "#", "%", "^", "*", "+", "="])
+        XCTAssertEqual(zhMore.row1, ["_", "—", "\\", "|", "~", "«", "»", "$", "&", "·"])
+        XCTAssertEqual(zhMore.toggleTitle, "123")
+        XCTAssertEqual(zhMore.row2, ["…", "，", "^_^", "？", "！", "'"])
+
+        for s in ["，", "。", "？", "！", ",", ".", "?", "!"] {
+            XCTAssertTrue(LayoutDefinitions.shouldAutoReturnFromQwertySymbolPanel(afterInserting: s), s)
+        }
+        for s in ["1", "0", "-", "/", "【", "】", "#", "%", "；", "、", "…", "^_^", " "] {
+            XCTAssertFalse(LayoutDefinitions.shouldAutoReturnFromQwertySymbolPanel(afterInserting: s), s)
+        }
     }
 
     // MARK: - PhraseClipboardStore
@@ -554,15 +585,15 @@ final class ShuiShuiLogicTests: XCTestCase {
 
         XCTAssertEqual(
             KeyboardVisualStyle.allCases,
-            [.nativePrecision, .nativeFlat, .seamlessGrid, .pureMono, .pianoBW, .titaniumMatte, .graphiteBraun]
+            [.nativePrecision, .nativeFlat, .seamlessGrid, .titaniumMatte, .graphiteBraun]
         )
         XCTAssertEqual(prefs.visualStyle, .nativePrecision)
         prefs.visualStyle = .seamlessGrid
         XCTAssertEqual(prefs.visualStyle, .seamlessGrid)
-        prefs.visualStyle = .pureMono
-        XCTAssertEqual(prefs.visualStyle, .pureMono)
+        prefs.visualStyle = .titaniumMatte
+        XCTAssertEqual(prefs.visualStyle, .titaniumMatte)
 
-        for style in [KeyboardVisualStyle.nativeFlat, .pureMono, .pianoBW, .titaniumMatte, .graphiteBraun] {
+        for style in [KeyboardVisualStyle.nativeFlat, .titaniumMatte, .graphiteBraun] {
             for isDark in [false, true] {
                 let tokens = KeyboardThemeTokens.tokens(style: style, isDark: isDark)
                 XCTAssertTrue(tokens.isPureFlat)
@@ -573,9 +604,11 @@ final class ShuiShuiLogicTests: XCTestCase {
             }
         }
 
-        // Removed legacy style rawValue falls back to default nativePrecision.
-        suite.set("sharpStudio", forKey: "ss.visualStyle")
-        XCTAssertEqual(prefs.visualStyle, .nativePrecision)
+        // Removed legacy style rawValues fall back to default nativePrecision.
+        for removedRaw in ["sharpStudio", "pureMono", "pianoBW"] {
+            suite.set(removedRaw, forKey: "ss.visualStyle")
+            XCTAssertEqual(prefs.visualStyle, .nativePrecision)
+        }
 
         let native = KeyboardThemeTokens.tokens(style: .nativePrecision, isDark: false)
         XCTAssertEqual(native.t9CornerRadius, 13.0)
@@ -706,6 +739,56 @@ final class ShuiShuiLogicTests: XCTestCase {
         prefs.keySoundVolume = 0.4
         prefs.enableKeySound = false
         XCTAssertEqual(prefs.keySoundVolume, 0.4, accuracy: 0.0001)
+
+        XCTAssertEqual(prefs.keySoundStyle, PreferencesStore.defaultKeySoundStyle)
+        prefs.keySoundStyle = .warm
+        XCTAssertEqual(prefs.keySoundStyle, .warm)
+        XCTAssertEqual(prefs.keySoundEQ, KeySoundStyle.warm.defaultEQ)
+
+        let customEQ = KeySoundEQSettings(bassDB: 20, midDB: -4, trebleDB: 5, pitchSemitones: -9)
+        XCTAssertEqual(customEQ.bassDB, KeySoundEQSettings.maxGainDB)
+        XCTAssertEqual(customEQ.pitchSemitones, KeySoundEQSettings.minPitchSemitones)
+        prefs.keySoundEQ = customEQ
+        XCTAssertEqual(prefs.keySoundEQ, customEQ)
+        XCTAssertEqual(KeySoundStyle.allCases.count, 6)
+    }
+
+    func testKeySoundCatalogResourcesAndGain() {
+        XCTAssertEqual(KeySoundCatalog.outputGain(forVolume: 0.0), 0, accuracy: 0.0001)
+        let lowGain = KeySoundCatalog.outputGain(forVolume: 0.2)
+        let midGain = KeySoundCatalog.outputGain(forVolume: 0.7)
+        let maxGain = KeySoundCatalog.outputGain(forVolume: 1.0)
+        XCTAssertGreaterThan(lowGain, 0.25)
+        XCTAssertGreaterThan(midGain, lowGain)
+        XCTAssertGreaterThan(maxGain, midGain)
+        XCTAssertGreaterThanOrEqual(maxGain, 1.6)
+
+        for style in KeySoundStyle.allCases {
+            let chars = KeySoundCatalog.sampleURLs(style: style, role: .character)
+            XCTAssertEqual(chars.count, KeySoundCatalog.characterVariantCount, "\(style) should have 4 char variants")
+            let del = KeySoundCatalog.sampleURLs(style: style, role: .delete)
+            XCTAssertEqual(del.count, 1, "\(style) should have delete sample")
+            let mod = KeySoundCatalog.sampleURLs(style: style, role: .modifier)
+            XCTAssertEqual(mod.count, 1, "\(style) should have modifier sample")
+            for url in chars + del + mod {
+                XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "Missing sample at \(url.path)")
+            }
+        }
+
+        // Verify 3-band Biquad EQ + pitch shift produces finite, bounded, non-silent output.
+        let impulse: [Float] = (0..<1024).map { i in
+            Float(sin(Double(i) * 0.15) * exp(-Double(i) / 220.0))
+        }
+        let processed = KeySoundDSP.process(
+            impulse,
+            sampleRate: 44_100,
+            eq: KeySoundEQSettings(bassDB: 8, midDB: -3, trebleDB: 6, pitchSemitones: 3)
+        )
+        XCTAssertLessThan(processed.count, impulse.count)
+        XCTAssertTrue(processed.allSatisfy(\.isFinite))
+        let peak = processed.reduce(Float(0)) { max($0, abs($1)) }
+        XCTAssertGreaterThan(peak, 0.1)
+        XCTAssertLessThanOrEqual(peak, 0.985)
     }
 
     func testPinyinNextKeyPredictorDynamicHitTargets() {
@@ -763,6 +846,38 @@ final class ShuiShuiLogicTests: XCTestCase {
         XCTAssertEqual(
             engine.resolveKeyID(atX: 216, y: 143.0, in: rects, preferredKeyIDs: ["qwerty.m"]),
             "qwerty.m"
+        )
+    }
+
+    func testHitTestBiasEngineProtectsCoreInteriorAndResolvesSpaceRim() {
+        let engine = HitTestBiasEngine(maxSnapDistance: 14.0, biasBonusDistance: 3.0, guardPenaltyDistance: 4.0)
+        let rects = [
+            KeyHitRect(id: "qwerty.a", x: 0, y: 100, width: 32, height: 42),
+            KeyHitRect(id: "qwerty.s", x: 34, y: 100, width: 32, height: 42), // tight 2pt gap [32..34]
+            KeyHitRect(id: "qwerty.space", x: 0, y: 147, width: 120, height: 42), // 5pt vertical gap [142..147]
+        ]
+
+        // Deliberate tap inside 'a' core interior (2.5pt from right edge) must never be stolen by preferred 's'.
+        XCTAssertEqual(
+            engine.resolveKeyID(atX: 29.5, y: 120, in: rects, preferredKeyIDs: ["qwerty.s"]),
+            "qwerty.a"
+        )
+
+        // When two preferred keys compete in a gap, the physically closer one wins regardless of array order.
+        XCTAssertEqual(
+            engine.resolveKeyID(atX: 33.4, y: 120, in: rects, preferredKeyIDs: ["qwerty.a", "qwerty.s"]),
+            "qwerty.s"
+        )
+
+        // Composing-state guarded spacebar: grazing its top 0.5pt outer rim rescues to upper letter 'a',
+        // while tapping inside spacebar's core interior reliably hits space.
+        XCTAssertEqual(
+            engine.resolveKeyID(atX: 16, y: 147.5, in: rects, guardedKeyIDs: ["qwerty.space"], verticalThumbBias: 1.5),
+            "qwerty.a"
+        )
+        XCTAssertEqual(
+            engine.resolveKeyID(atX: 16, y: 160, in: rects, guardedKeyIDs: ["qwerty.space"], verticalThumbBias: 1.5),
+            "qwerty.space"
         )
     }
 

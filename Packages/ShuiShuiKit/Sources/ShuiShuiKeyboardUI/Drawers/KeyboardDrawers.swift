@@ -25,8 +25,74 @@ public extension KeyboardDrawerDelegate {
 // MARK: - Multi-Row Candidate Drawer
 
 @MainActor
+private final class CandidateBackspaceKeyView: BaseTouchKeyboardView {
+    static let deleteID = "cand.del"
+    var onFallbackDelete: (() -> Void)?
+
+    override init(frame: CGRect = .zero) {
+        super.init(frame: frame)
+        let cap = KeyCapView(id: Self.deleteID)
+        addSubview(cap)
+        keyViews[Self.deleteID] = cap
+        refreshKey()
+    }
+
+    func apply(theme: KeyboardThemeTokens) {
+        guard currentTheme != theme else { return }
+        currentTheme = theme
+        refreshKey()
+        setNeedsLayout()
+    }
+
+    private func refreshKey() {
+        let radius = CGFloat(currentTheme.t9CornerRadius)
+        keyViews[Self.deleteID]?.configure(
+            title: nil,
+            sfSymbolName: "delete.left",
+            pressedSfSymbolName: "delete.left.fill",
+            symbolPointSize: 19.5,
+            symbolWeight: .medium,
+            cornerRadius: radius,
+            isFunction: true,
+            theme: currentTheme
+        )
+        keyViews[Self.deleteID]?.accessibilityLabel = "删除"
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 10, bounds.height > 10 else { return }
+        let rect = bounds
+        if let cap = keyViews[Self.deleteID] {
+            cap.setLayoutFrame(rect)
+            cap.seamlessGridEdges = currentTheme.isSeamlessGrid ? [.bottom] : []
+        }
+        hitRects = [
+            KeyHitRect(id: Self.deleteID, x: rect.minX, y: rect.minY, width: rect.width, height: rect.height)
+        ]
+    }
+
+    override func gestureKind(for keyID: String) -> KeyGestureKind {
+        keyID == Self.deleteID ? .delete : .custom
+    }
+
+    override func executePrimaryAction(for keyID: String) {
+        guard keyID == Self.deleteID else { return }
+        if let actionDelegate {
+            actionDelegate.layoutDidDeleteSingle()
+        } else {
+            onFallbackDelete?()
+        }
+    }
+}
+
+@MainActor
 public final class CandidateDrawerView: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     public weak var delegate: KeyboardDrawerDelegate?
+    public var actionDelegate: KeyboardLayoutActionDelegate? {
+        get { backspaceKeyView.actionDelegate }
+        set { backspaceKeyView.actionDelegate = newValue }
+    }
 
     var acceptsSuggestions: Bool {
         !collectionView.isTracking && !collectionView.isDecelerating && collectionView.contentOffset.y <= 0
@@ -44,19 +110,41 @@ public final class CandidateDrawerView: UIView, UICollectionViewDataSource, UICo
 
     private var candidateFontSize: CGFloat = CGFloat(PreferencesStore.defaultCandidateFontSize)
     private var candidateFont: UIFont { UIFont.systemFont(ofSize: candidateFontSize, weight: .regular) }
+    private var rawCandidates: [Candidate] = []
     private var candidates: [Candidate] = []
     private var pinnedTexts: Set<String> = []
     private var pinyinCandidates: [T9SyllableCandidate] = []
+    private var isSingleCharFilterEnabled: Bool = false
+    private var hasExhaustedMoreCandidates: Bool = false
     private var theme: KeyboardThemeTokens = .light
     private let pinyinSidebar = T9PinyinSidebarView()
     private let gridLayout = CandidateGridFlowLayout()
     private let collectionView: UICollectionView
+    private let backspaceKeyView = CandidateBackspaceKeyView()
     private let haptic = HapticController.shared
-    public var hapticsEnabled: Bool = true
-    public var hapticStrength: HapticStrength = PreferencesStore.defaultHapticStrength
-    public var soundEnabled: Bool = false
-    public var soundVolume: Double = PreferencesStore.defaultKeySoundVolume
-    public var hasFullAccess: Bool = false
+    public var hapticsEnabled: Bool = true {
+        didSet { backspaceKeyView.hapticsEnabled = hapticsEnabled }
+    }
+    public var hapticStrength: HapticStrength = PreferencesStore.defaultHapticStrength {
+        didSet { backspaceKeyView.hapticStrength = hapticStrength }
+    }
+    public var soundEnabled: Bool = false {
+        didSet { backspaceKeyView.soundEnabled = soundEnabled }
+    }
+    public var soundVolume: Double = PreferencesStore.defaultKeySoundVolume {
+        didSet { backspaceKeyView.soundVolume = soundVolume }
+    }
+    public var hasFullAccess: Bool = false {
+        didSet { backspaceKeyView.hasFullAccess = hasFullAccess }
+    }
+
+    public override var isHidden: Bool {
+        didSet {
+            if isHidden && !oldValue {
+                backspaceKeyView.cancelActiveTouches()
+            }
+        }
+    }
 
     public override init(frame: CGRect) {
         gridLayout.minimumInteritemSpacing = 0
@@ -77,6 +165,18 @@ public final class CandidateDrawerView: UIView, UICollectionViewDataSource, UICo
             )
             self.delegate?.drawerDidSelectT9Syllable(candidate)
         }
+        pinyinSidebar.onToggleSingleCharFilter = { [weak self] in
+            guard let self else { return }
+            self.haptic.triggerKeyTap(
+                hapticsEnabled: self.hapticsEnabled,
+                hapticStrength: self.hapticStrength,
+                soundEnabled: self.soundEnabled,
+                soundVolume: self.soundVolume,
+                kind: .modifier,
+                hasFullAccess: self.hasFullAccess
+            )
+            self.toggleSingleCharFilter()
+        }
         addSubview(pinyinSidebar)
 
         collectionView.backgroundColor = .clear
@@ -89,6 +189,11 @@ public final class CandidateDrawerView: UIView, UICollectionViewDataSource, UICo
         longPress.minimumPressDuration = 0.36
         collectionView.addGestureRecognizer(longPress)
         addSubview(collectionView)
+
+        backspaceKeyView.onFallbackDelete = { [weak self] in
+            self?.delegate?.drawerDidDeleteSingle()
+        }
+        addSubview(backspaceKeyView)
     }
 
     @available(*, unavailable)
@@ -106,6 +211,101 @@ public final class CandidateDrawerView: UIView, UICollectionViewDataSource, UICo
         !pinyinCandidates.isEmpty
     }
 
+    public var singleCharFilterActive: Bool {
+        isSingleCharFilterEnabled && shouldShowPinyinSidebar
+    }
+
+    public func resetSingleCharFilter() {
+        guard isSingleCharFilterEnabled else { return }
+        isSingleCharFilterEnabled = false
+        rebuildDisplayedCandidates()
+        if shouldShowPinyinSidebar {
+            pinyinSidebar.update(
+                candidates: pinyinCandidates,
+                theme: theme,
+                animated: false,
+                showsSingleCharFilter: true,
+                isSingleCharFilterActive: false
+            )
+        }
+        collectionView.reloadData()
+        if !candidates.isEmpty {
+            collectionView.setContentOffset(.zero, animated: false)
+        }
+    }
+
+    public func toggleSingleCharFilter() {
+        guard shouldShowPinyinSidebar else { return }
+        isSingleCharFilterEnabled.toggle()
+        rebuildDisplayedCandidates()
+        if isSingleCharFilterEnabled {
+            backfillSingleCharCandidatesIfNeeded(minCount: 24, maxPages: 6)
+        }
+        pinyinSidebar.update(
+            candidates: pinyinCandidates,
+            theme: theme,
+            animated: true,
+            showsSingleCharFilter: true,
+            isSingleCharFilterActive: isSingleCharFilterEnabled
+        )
+        collectionView.reloadData()
+        if !candidates.isEmpty {
+            collectionView.setContentOffset(.zero, animated: false)
+        }
+    }
+
+    static func isSingleCharacterCandidate(_ candidate: Candidate) -> Bool {
+        let trimmed = candidate.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count == 1 else { return false }
+        return trimmed.unicodeScalars.contains(where: { $0.properties.isIdeographic })
+    }
+
+    private func rebuildDisplayedCandidates() {
+        if singleCharFilterActive {
+            candidates = rawCandidates.filter(Self.isSingleCharacterCandidate)
+        } else {
+            candidates = rawCandidates
+        }
+    }
+
+    @discardableResult
+    private func fetchNextCandidatePage() -> Int {
+        guard !hasExhaustedMoreCandidates else { return 0 }
+        let maxIndex = rawCandidates.lazy.map(\.index).max() ?? -1
+        let offset = maxIndex >= 0 ? (maxIndex + 1) : rawCandidates.count
+        guard let more = delegate?.drawerDidRequestMoreCandidates(currentCount: offset), !more.isEmpty else {
+            hasExhaustedMoreCandidates = true
+            return 0
+        }
+        var existing = pinnedTexts
+        for item in rawCandidates { existing.insert(item.text) }
+        let deduped = more.filter { !existing.contains($0.text) }
+        if deduped.isEmpty {
+            hasExhaustedMoreCandidates = true
+            return 0
+        }
+        rawCandidates.append(contentsOf: deduped)
+        if singleCharFilterActive {
+            let matching = deduped.filter(Self.isSingleCharacterCandidate)
+            candidates.append(contentsOf: matching)
+            return matching.count
+        } else {
+            candidates.append(contentsOf: deduped)
+            return deduped.count
+        }
+    }
+
+    private func backfillSingleCharCandidatesIfNeeded(minCount: Int, maxPages: Int) {
+        guard singleCharFilterActive else { return }
+        var pagesFetched = 0
+        while candidates.count < minCount && pagesFetched < maxPages && !hasExhaustedMoreCandidates {
+            let beforeRawCount = rawCandidates.count
+            _ = fetchNextCandidatePage()
+            pagesFetched += 1
+            if rawCandidates.count == beforeRawCount { break }
+        }
+    }
+
     public func update(
         candidates: [Candidate],
         pinyinCandidates: [T9SyllableCandidate] = [],
@@ -116,11 +316,19 @@ public final class CandidateDrawerView: UIView, UICollectionViewDataSource, UICo
         let sidebarVisibilityChanged = (self.pinyinCandidates.isEmpty != pinyinCandidates.isEmpty)
         let wasSeamless = self.theme.isSeamlessGrid
         let fontSizeChanged = abs(self.candidateFontSize - candidateFontSize) > 0.01
-        self.candidates = candidates
+        self.rawCandidates = candidates
+        self.hasExhaustedMoreCandidates = false
         self.pinnedTexts = pinnedTexts
         self.pinyinCandidates = pinyinCandidates
         self.theme = theme
         self.candidateFontSize = candidateFontSize
+        if !shouldShowPinyinSidebar {
+            isSingleCharFilterEnabled = false
+        }
+        rebuildDisplayedCandidates()
+        if singleCharFilterActive {
+            backfillSingleCharCandidatesIfNeeded(minCount: 24, maxPages: 6)
+        }
 
         let targetCols = shouldShowPinyinSidebar ? 4 : 5
         if gridLayout.baseColumnCount != targetCols || gridLayout.minimumInteritemSpacing != 0 || gridLayout.minimumLineSpacing != 0 {
@@ -132,14 +340,20 @@ public final class CandidateDrawerView: UIView, UICollectionViewDataSource, UICo
 
         pinyinSidebar.isHidden = !shouldShowPinyinSidebar
         if shouldShowPinyinSidebar {
-            pinyinSidebar.update(candidates: pinyinCandidates, theme: theme)
+            pinyinSidebar.update(
+                candidates: pinyinCandidates,
+                theme: theme,
+                showsSingleCharFilter: true,
+                isSingleCharFilterActive: isSingleCharFilterEnabled
+            )
         }
+        backspaceKeyView.apply(theme: theme)
         if sidebarVisibilityChanged || wasSeamless != theme.isSeamlessGrid || fontSizeChanged {
             setNeedsLayout()
             collectionView.collectionViewLayout.invalidateLayout()
         }
         collectionView.reloadData()
-        if !candidates.isEmpty {
+        if !self.candidates.isEmpty {
             collectionView.setContentOffset(.zero, animated: false)
         }
     }
@@ -150,15 +364,27 @@ public final class CandidateDrawerView: UIView, UICollectionViewDataSource, UICo
         let totalH = bounds.height
         guard totalW > 20, totalH > 20 else { return }
         let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 3.0
+        let isSeamless = theme.isSeamlessGrid
+        let gap: CGFloat = isSeamless ? 0 : KeyboardGrid.gap
+        let grid = KeyboardGrid(size: bounds.size, scale: scale, gap: gap)
+
+        let delRect = grid.frame(row: 0, col: 4)
+        backspaceKeyView.frame = delRect
 
         if shouldShowPinyinSidebar {
-            let grid = KeyboardGrid(size: bounds.size, scale: scale, gap: theme.isSeamlessGrid ? 0 : KeyboardGrid.gap)
             pinyinSidebar.frame = grid.frame(row: 0, col: 0, rowSpan: 4)
             collectionView.frame = grid.frame(row: 0, col: 1, rowSpan: 4, colSpan: 4)
         } else {
             pinyinSidebar.frame = .zero
             collectionView.frame = bounds
         }
+
+        let cellInset: CGFloat = isSeamless ? 0 : 3
+        let delMinXInCV = delRect.minX - collectionView.frame.minX
+        let firstRowMaxW = max(0, isSeamless ? delMinXInCV : (delMinXInCV - (KeyboardGrid.gap - cellInset)))
+        let firstRowMinH = isSeamless ? delRect.maxY : (delRect.maxY + cellInset)
+        gridLayout.firstRowMaxWidth = firstRowMaxW
+        gridLayout.firstRowMinHeight = firstRowMinH
         collectionView.collectionViewLayout.invalidateLayout()
     }
 
@@ -169,6 +395,17 @@ public final class CandidateDrawerView: UIView, UICollectionViewDataSource, UICo
     }
 
     func edgeHitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if !backspaceKeyView.isHidden, !backspaceKeyView.frame.isEmpty {
+            let halfGap: CGFloat = theme.isSeamlessGrid ? 0 : KeyboardGrid.gap * 0.5
+            if point.x >= backspaceKeyView.frame.minX - halfGap,
+               point.y <= backspaceKeyView.frame.maxY + halfGap {
+                let clamped = CGPoint(
+                    x: min(max(point.x, backspaceKeyView.frame.minX), max(backspaceKeyView.frame.minX, backspaceKeyView.frame.maxX - 0.5)),
+                    y: min(max(point.y, backspaceKeyView.frame.minY), max(backspaceKeyView.frame.minY, backspaceKeyView.frame.maxY - 0.5))
+                )
+                return backspaceKeyView.hitTest(backspaceKeyView.convert(clamped, from: self), with: event)
+            }
+        }
         if shouldShowPinyinSidebar, !pinyinSidebar.isHidden {
             let splitX = (pinyinSidebar.frame.maxX + collectionView.frame.minX) * 0.5
             if point.x < splitX {
@@ -237,16 +474,17 @@ public final class CandidateDrawerView: UIView, UICollectionViewDataSource, UICo
         if contentH > 0 && offsetY + scrollView.bounds.height > contentH - 44 {
             // Virtual suggestions do not consume Rime indices.
             // A corrected candidate can move from the end of the page to the front.
-            let maxIndex = candidates.lazy.map(\.index).max() ?? -1
-            let offset = maxIndex >= 0 ? (maxIndex + 1) : candidates.count
-            if let more = delegate?.drawerDidRequestMoreCandidates(currentCount: offset), !more.isEmpty {
-                var existing = pinnedTexts
-                for item in candidates { existing.insert(item.text) }
-                let deduped = more.filter { !existing.contains($0.text) }
-                if !deduped.isEmpty {
-                    candidates.append(contentsOf: deduped)
-                    collectionView.reloadData()
-                }
+            let maxPages = singleCharFilterActive ? 4 : 1
+            var added = 0
+            var pages = 0
+            while added == 0 && pages < maxPages && !hasExhaustedMoreCandidates {
+                let beforeRawCount = rawCandidates.count
+                added += fetchNextCandidatePage()
+                pages += 1
+                if rawCandidates.count == beforeRawCount { break }
+            }
+            if added > 0 {
+                collectionView.reloadData()
             }
         }
     }
@@ -394,6 +632,382 @@ public final class NumberPadDrawerView: BaseTouchKeyboardView {
             else { delegate?.drawerDidDeleteSingle() }
         case .space: delegate?.drawerDidTapSpace()
         case .returnKey: delegate?.drawerDidTapReturn()
+        }
+    }
+}
+
+// MARK: - 26-Key QWERTY Number & Symbol Drawer (123 / #+=)
+
+@MainActor
+public final class QwertySymbolDrawerView: BaseTouchKeyboardView {
+    public weak var delegate: KeyboardDrawerDelegate?
+
+    public private(set) var page: QwertySymbolPage = .numbers
+    private var mode: InputMode = .pinyin26
+    private var isComposing: Bool = false
+    private var returnKeyType: UIReturnKeyType = .default
+    private var hasConfiguredKeys = false
+    private var activeSymbolsByID: [String: String] = [:]
+
+    private static let row0IDs = (0..<10).map { "qsym.r0.\($0)" }
+    private static let row1IDs = (0..<10).map { "qsym.r1.\($0)" }
+    private static let row2IDs = (0..<6).map { "qsym.r2.\($0)" }
+    private static let toggleID = "qsym.toggle"
+    private static let deleteID = "qsym.del"
+    private static let backID = "qsym.back"
+    private static let spaceID = "qsym.space"
+    private static let returnID = "qsym.ret"
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        for id in Self.row0IDs + Self.row1IDs + Self.row2IDs {
+            let cap = KeyCapView(id: id, isLetterKey: true)
+            addSubview(cap)
+            keyViews[id] = cap
+        }
+        for id in [Self.toggleID, Self.deleteID, Self.backID, Self.spaceID, Self.returnID] {
+            let cap = KeyCapView(id: id)
+            addSubview(cap)
+            keyViews[id] = cap
+        }
+        refreshKeys()
+    }
+
+    public func setPage(_ newPage: QwertySymbolPage) {
+        guard page != newPage else { return }
+        let oldCount = currentSpec.row2.count
+        cancelActiveTouches()
+        page = newPage
+        refreshKeys()
+        if oldCount != currentSpec.row2.count {
+            setNeedsLayout()
+        }
+    }
+
+    public func apply(
+        mode: InputMode,
+        theme: KeyboardThemeTokens,
+        isComposing: Bool = false,
+        returnKeyType: UIReturnKeyType = .default
+    ) {
+        let oldCount = currentSpec.row2.count
+        let themeChanged = self.currentTheme != theme
+        let modeChanged = self.mode != mode
+        guard !hasConfiguredKeys || themeChanged || modeChanged
+                || self.isComposing != isComposing
+                || self.returnKeyType != returnKeyType else { return }
+        if modeChanged { cancelActiveTouches() }
+        self.mode = mode
+        self.currentTheme = theme
+        self.isComposing = isComposing
+        self.returnKeyType = returnKeyType
+        hasConfiguredKeys = true
+        refreshKeys()
+        if themeChanged || oldCount != currentSpec.row2.count {
+            setNeedsLayout()
+        }
+    }
+
+    private var isEnglish: Bool { mode == .english }
+
+    private var currentSpec: QwertySymbolPageSpec {
+        LayoutDefinitions.qwertySymbolPageSpec(page: page, isEnglish: isEnglish)
+    }
+
+    private var backKeyTitle: String {
+        switch mode {
+        case .english: return "ABC"
+        case .wubi86: return "五笔"
+        case .pinyin26, .t9: return "拼音"
+        }
+    }
+
+    private func symbolFontSize(for symbol: String, isRow0: Bool) -> CGFloat {
+        if symbol.count >= 3 { return 13.5 }
+        if isRow0 && page == .numbers { return 20.5 }
+        return 19.0
+    }
+
+    private func symbolOpticalOffset(for symbol: String) -> CGPoint {
+        if symbol == "，" || symbol == "。" || symbol == "、" {
+            return CGPoint(x: 2.5, y: 0)
+        }
+        return .zero
+    }
+
+    private func refreshKeys() {
+        let radius = CGFloat(currentTheme.qwertyCornerRadius)
+        let spec = currentSpec
+        activeSymbolsByID.removeAll(keepingCapacity: true)
+
+        for (index, id) in Self.row0IDs.enumerated() {
+            guard let cap = keyViews[id], index < spec.row0.count else { continue }
+            let symbol = spec.row0[index]
+            activeSymbolsByID[id] = symbol
+            cap.isHidden = false
+            cap.configure(
+                title: symbol,
+                fontSize: symbolFontSize(for: symbol, isRow0: true),
+                opticalOffset: symbolOpticalOffset(for: symbol),
+                cornerRadius: radius,
+                theme: currentTheme
+            )
+        }
+
+        for (index, id) in Self.row1IDs.enumerated() {
+            guard let cap = keyViews[id], index < spec.row1.count else { continue }
+            let symbol = spec.row1[index]
+            activeSymbolsByID[id] = symbol
+            cap.isHidden = false
+            cap.configure(
+                title: symbol,
+                fontSize: symbolFontSize(for: symbol, isRow0: false),
+                opticalOffset: symbolOpticalOffset(for: symbol),
+                cornerRadius: radius,
+                theme: currentTheme
+            )
+        }
+
+        for (index, id) in Self.row2IDs.enumerated() {
+            guard let cap = keyViews[id] else { continue }
+            if index < spec.row2.count {
+                let symbol = spec.row2[index]
+                activeSymbolsByID[id] = symbol
+                cap.isHidden = false
+                cap.configure(
+                    title: symbol,
+                    fontSize: symbolFontSize(for: symbol, isRow0: false),
+                    opticalOffset: symbolOpticalOffset(for: symbol),
+                    cornerRadius: radius,
+                    theme: currentTheme
+                )
+            } else {
+                cap.isHidden = true
+                cap.setLayoutFrame(.zero)
+            }
+        }
+
+        keyViews[Self.toggleID]?.configure(
+            title: spec.toggleTitle,
+            fontSize: 14.5,
+            cornerRadius: radius,
+            isFunction: true,
+            theme: currentTheme
+        )
+        keyViews[Self.deleteID]?.configure(
+            title: nil,
+            sfSymbolName: "delete.left",
+            pressedSfSymbolName: "delete.left.fill",
+            symbolPointSize: 17.5,
+            symbolWeight: .medium,
+            cornerRadius: radius,
+            isFunction: true,
+            theme: currentTheme
+        )
+        keyViews[Self.deleteID]?.accessibilityLabel = "删除"
+
+        keyViews[Self.backID]?.configure(
+            title: backKeyTitle,
+            fontSize: 15,
+            cornerRadius: radius,
+            isFunction: true,
+            theme: currentTheme
+        )
+        keyViews[Self.spaceID]?.configure(
+            title: isEnglish ? "space" : "空格",
+            fontSize: 15,
+            cornerRadius: radius,
+            isFunction: false,
+            matchesLetters: true,
+            theme: currentTheme
+        )
+        let appearance = ReturnKeyAppearance.resolve(
+            returnKeyType: returnKeyType,
+            isComposing: isComposing,
+            isEnglish: isEnglish,
+            compact: true
+        )
+        keyViews[Self.returnID]?.configure(
+            title: appearance.title,
+            sfSymbolName: appearance.sfSymbolName,
+            symbolPointSize: 17.5,
+            symbolWeight: .medium,
+            fontSize: appearance.fontSize,
+            fontWeight: appearance.fontWeight,
+            cornerRadius: radius,
+            isFunction: true,
+            isAccent: appearance.isAccent,
+            animateAccentTransition: true,
+            theme: currentTheme
+        )
+        keyViews[Self.returnID]?.accessibilityLabel = appearance.accessibilityLabel
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 20, h > 20 else { return }
+
+        hitRects.removeAll(keepingCapacity: true)
+        let row2Count = currentSpec.row2.count
+
+        if currentTheme.isSeamlessGrid {
+            let rowH = h / 4
+            let keyW10 = w / 10
+            var y: CGFloat = 0
+
+            // Row 0 (10 equal keys)
+            for (i, id) in Self.row0IDs.enumerated() {
+                let x = CGFloat(i) * keyW10
+                let nextX = (i == 9) ? w : CGFloat(i + 1) * keyW10
+                let edges: SeamlessGridEdges = i < 9 ? [.right, .bottom] : [.bottom]
+                place(id: id, rect: CGRect(x: x, y: y, width: nextX - x, height: rowH), edges: edges)
+            }
+            y += rowH
+
+            // Row 1 (10 equal keys)
+            for (i, id) in Self.row1IDs.enumerated() {
+                let x = CGFloat(i) * keyW10
+                let nextX = (i == 9) ? w : CGFloat(i + 1) * keyW10
+                let edges: SeamlessGridEdges = i < 9 ? [.right, .bottom] : [.bottom]
+                place(id: id, rect: CGRect(x: x, y: y, width: nextX - x, height: rowH), edges: edges)
+            }
+            y += rowH
+
+            // Row 2 (Toggle 1.5 + mid keys spanning 7.0 + Delete 1.5)
+            let sideW = 1.5 * keyW10
+            place(id: Self.toggleID, rect: CGRect(x: 0, y: y, width: sideW, height: rowH), edges: [.right, .bottom])
+            let midAvailW = w - sideW * 2
+            let midKeyW = midAvailW / CGFloat(max(1, row2Count))
+            for i in 0..<Self.row2IDs.count {
+                let id = Self.row2IDs[i]
+                if i < row2Count {
+                    let x = sideW + CGFloat(i) * midKeyW
+                    let nextX = (i == row2Count - 1) ? (w - sideW) : sideW + CGFloat(i + 1) * midKeyW
+                    place(id: id, rect: CGRect(x: x, y: y, width: nextX - x, height: rowH), edges: [.right, .bottom])
+                } else {
+                    keyViews[id]?.setLayoutFrame(.zero)
+                }
+            }
+            place(id: Self.deleteID, rect: CGRect(x: w - sideW, y: y, width: sideW, height: rowH), edges: [.bottom])
+            y += rowH
+
+            // Row 3 (Back 2.25 | Space 5.5 | Return 2.25)
+            let row3H = h - y
+            let backW = 2.25 * keyW10
+            let spaceW = w - backW * 2
+            place(id: Self.backID, rect: CGRect(x: 0, y: y, width: backW, height: row3H), edges: [.right, .bottom])
+            place(id: Self.spaceID, rect: CGRect(x: backW, y: y, width: spaceW, height: row3H), edges: [.right, .bottom])
+            place(id: Self.returnID, rect: CGRect(x: w - backW, y: y, width: backW, height: row3H), edges: [.bottom])
+            return
+        }
+
+        let hGap: CGFloat = 5
+        let vGap: CGFloat = 6
+        let rowH = (h - vGap * 3) / 4
+        var y: CGFloat = 0
+
+        let keyW10 = (w - hGap * 9) / 10
+        // Row 0 (10 keys)
+        for (i, id) in Self.row0IDs.enumerated() {
+            let rect = CGRect(x: CGFloat(i) * (keyW10 + hGap), y: y, width: keyW10, height: rowH)
+            place(id: id, rect: rect)
+        }
+        y += rowH + vGap
+
+        // Row 1 (10 keys)
+        for (i, id) in Self.row1IDs.enumerated() {
+            let rect = CGRect(x: CGFloat(i) * (keyW10 + hGap), y: y, width: keyW10, height: rowH)
+            place(id: id, rect: rect)
+        }
+        y += rowH + vGap
+
+        // Row 2 (Toggle + middle symbols + Delete)
+        let sideW = max(42, (w - (keyW10 * 7 + hGap * 8)) * 0.5)
+        place(id: Self.toggleID, rect: CGRect(x: 0, y: y, width: sideW, height: rowH))
+        let midStartX = sideW + hGap
+        let midAvailW = w - sideW * 2 - hGap * 2
+        let midKeyW = (midAvailW - hGap * CGFloat(max(0, row2Count - 1))) / CGFloat(max(1, row2Count))
+        for i in 0..<Self.row2IDs.count {
+            let id = Self.row2IDs[i]
+            if i < row2Count {
+                let rect = CGRect(x: midStartX + CGFloat(i) * (midKeyW + hGap), y: y, width: midKeyW, height: rowH)
+                place(id: id, rect: rect)
+            } else {
+                keyViews[id]?.setLayoutFrame(.zero)
+            }
+        }
+        place(id: Self.deleteID, rect: CGRect(x: w - sideW, y: y, width: sideW, height: rowH))
+        y += rowH + vGap
+
+        // Row 3 (Back | Space | Return)
+        let pitch = keyW10 + hGap
+        let sideRow3W = 2.25 * pitch - hGap
+        let spaceX = sideRow3W + hGap
+        let spaceW = w - sideRow3W * 2 - hGap * 2
+        place(id: Self.backID, rect: CGRect(x: 0, y: y, width: sideRow3W, height: rowH))
+        place(id: Self.spaceID, rect: CGRect(x: spaceX, y: y, width: spaceW, height: rowH))
+        place(id: Self.returnID, rect: CGRect(x: w - sideRow3W, y: y, width: sideRow3W, height: rowH))
+    }
+
+    private func place(id: String, rect: CGRect, edges: SeamlessGridEdges = []) {
+        let aligned = KeyboardThemeResolver.pixelAlign(rect, scale: resolvedScale)
+        if let cap = keyViews[id] {
+            cap.setLayoutFrame(aligned)
+            cap.seamlessGridEdges = edges
+        }
+        hitRects.append(KeyHitRect(id: id, x: aligned.minX, y: aligned.minY, width: aligned.width, height: aligned.height))
+    }
+
+    override func setSpaceTrackpadVisual(active: Bool, keyID: String) {
+        guard keyID == Self.spaceID, let cap = keyViews[Self.spaceID] else { return }
+        if active {
+            cap.configure(
+                title: "← 移动光标 →",
+                fontSize: 13.5,
+                fontWeight: .medium,
+                cornerRadius: CGFloat(currentTheme.qwertyCornerRadius),
+                isAccent: true,
+                theme: currentTheme
+            )
+        } else {
+            refreshKeys()
+        }
+        animateTrackpadFocus(active: active, spaceKeyID: keyID)
+    }
+
+    override func gestureKind(for keyID: String) -> KeyGestureKind {
+        if keyID == Self.deleteID { return .delete }
+        if keyID == Self.spaceID { return .space }
+        if let symbol = activeSymbolsByID[keyID] {
+            return .character(primary: symbol, flickUp: nil)
+        }
+        return .custom
+    }
+
+    override func executePrimaryAction(for keyID: String) {
+        if let symbol = activeSymbolsByID[keyID] {
+            delegate?.drawerDidInsertText(symbol)
+            if LayoutDefinitions.shouldAutoReturnFromQwertySymbolPanel(afterInserting: symbol) {
+                delegate?.drawerDidClose()
+            }
+            return
+        }
+        switch keyID {
+        case Self.toggleID:
+            setPage(page == .numbers ? .more : .numbers)
+        case Self.backID:
+            delegate?.drawerDidClose()
+        case Self.deleteID:
+            if let actionDelegate { actionDelegate.layoutDidDeleteSingle() }
+            else { delegate?.drawerDidDeleteSingle() }
+        case Self.spaceID:
+            delegate?.drawerDidTapSpace()
+        case Self.returnID:
+            delegate?.drawerDidTapReturn()
+        default:
+            break
         }
     }
 }
@@ -1169,7 +1783,7 @@ public final class TextListDrawerView: UIView, UITableViewDataSource, UITableVie
     }
 }
 
-// MARK: - Quick Settings Drawer (Compact Action Pills + 2x2 Liquid Capsule Sliders)
+// MARK: - Quick Settings Drawer (6-Key Icon Dock + 2x2 Liquid Capsule Sliders)
 
 @MainActor
 public final class QuickSettingsDrawerView: UIView {
@@ -1189,7 +1803,13 @@ public final class QuickSettingsDrawerView: UIView {
 
     private let styleButton = QuickActionPillButton()
     private let transitionButton = QuickActionPillButton()
+    private let traditionalButton = QuickActionPillButton()
+    private let emojiButton = QuickActionPillButton()
+    private let mixedEnglishButton = QuickActionPillButton()
     private let appSettingsButton = QuickActionPillButton()
+    private var actionButtons: [QuickActionPillButton] {
+        [styleButton, transitionButton, traditionalButton, emojiButton, mixedEnglishButton, appSettingsButton]
+    }
 
     private let soundSlider = QuickCapsuleSlider(
         symbolName: "speaker.wave.2",
@@ -1298,6 +1918,36 @@ public final class QuickSettingsDrawerView: UIView {
             self.delegate?.drawerDidUpdatePreferences()
         }
         addSubview(transitionButton)
+
+        traditionalButton.accessibilityIdentifier = "quickSettings.traditional.toggle"
+        traditionalButton.installKeyboardPress { [weak self] in
+            guard let self else { return }
+            self.preferences.traditionalChinese.toggle()
+            self.triggerFeedback()
+            self.refresh()
+            self.delegate?.drawerDidUpdatePreferences()
+        }
+        addSubview(traditionalButton)
+
+        emojiButton.accessibilityIdentifier = "quickSettings.emoji.toggle"
+        emojiButton.installKeyboardPress { [weak self] in
+            guard let self else { return }
+            self.preferences.enableEmojiCandidates.toggle()
+            self.triggerFeedback()
+            self.refresh()
+            self.delegate?.drawerDidUpdatePreferences()
+        }
+        addSubview(emojiButton)
+
+        mixedEnglishButton.accessibilityIdentifier = "quickSettings.mixedEnglish.toggle"
+        mixedEnglishButton.installKeyboardPress { [weak self] in
+            guard let self else { return }
+            self.preferences.mixedEnglishInput.toggle()
+            self.triggerFeedback()
+            self.refresh()
+            self.delegate?.drawerDidUpdatePreferences()
+        }
+        addSubview(mixedEnglishButton)
 
         appSettingsButton.accessibilityIdentifier = "quickSettings.openAppSettings"
         appSettingsButton.addAction(UIAction { [weak self] _ in
@@ -1422,6 +2072,16 @@ public final class QuickSettingsDrawerView: UIView {
         }
     }
 
+    private static func compactTransitionTitle(for style: PanelTransitionStyle) -> String {
+        switch style {
+        case .tactileSpring: return "微弹"
+        case .spatialSlide: return "滑移"
+        case .depthMorph: return "景深"
+        case .staggeredCascade: return "波纹"
+        case .none: return "关闭"
+        }
+    }
+
     private func refresh() {
         let isSeamless = theme.isSeamlessGrid
         let isDark = theme.isDark
@@ -1469,17 +2129,45 @@ public final class QuickSettingsDrawerView: UIView {
         let isStyleSeamless = preferences.visualStyle == .seamlessGrid
         styleButton.configure(
             symbol: isStyleSeamless ? "squareshape.split.2x2" : "square.grid.2x2",
-            title: preferences.visualStyle.displayName,
+            title: preferences.visualStyle.shortName,
+            accessibilityTitle: "主题风格：\(preferences.visualStyle.displayName)",
+            state: .neutral,
             theme: theme
         )
+        let transitionStyle = preferences.panelTransitionStyle
         transitionButton.configure(
-            symbol: preferences.panelTransitionStyle == .none ? "bolt.slash" : "sparkles",
-            title: preferences.panelTransitionStyle.shortTitle,
+            symbol: transitionStyle == .none ? "bolt.slash" : "sparkles",
+            title: Self.compactTransitionTitle(for: transitionStyle),
+            accessibilityTitle: "面板动效：\(transitionStyle.displayName)",
+            state: transitionStyle == .none ? .inactive : .active,
+            theme: theme
+        )
+        traditionalButton.configure(
+            symbol: "character.zh",
+            title: "繁体",
+            accessibilityTitle: "繁体中文",
+            state: preferences.traditionalChinese ? .active : .inactive,
+            theme: theme
+        )
+        emojiButton.configure(
+            symbol: "face.smiling",
+            title: "表情",
+            accessibilityTitle: "Emoji 候选",
+            state: preferences.enableEmojiCandidates ? .active : .inactive,
+            theme: theme
+        )
+        mixedEnglishButton.configure(
+            symbol: "textformat.abc",
+            title: "混输",
+            accessibilityTitle: "中英混输",
+            state: preferences.mixedEnglishInput ? .active : .inactive,
             theme: theme
         )
         appSettingsButton.configure(
             symbol: "gearshape",
-            title: "更多设置",
+            title: "设置",
+            accessibilityTitle: "更多设置",
+            state: .neutral,
             theme: theme
         )
 
@@ -1555,33 +2243,30 @@ public final class QuickSettingsDrawerView: UIView {
         )
         CATransaction.commit()
 
-        // Remaining body: 1 compact action row + 2x2 capsule sliders
+        // Remaining body: 1 row of 6 icon+label tiles + 2x2 capsule sliders
         let colGap: CGFloat = 10
         let colW = max(80, (contentW - colGap) * 0.5)
         let bodyTop = panelRect.minY + topH + 6
-        let bottomPad: CGFloat = min(14, max(8, h * 0.055))
+        let bottomPad: CGFloat = min(12, max(6, h * 0.045))
         let availH = max(112, panelRect.maxY - bottomPad - bodyTop)
-        let rowGap: CGFloat = min(10, max(7, availH * 0.065))
-        let actionH: CGFloat = min(36, max(30, (availH - rowGap * 2) * 0.30))
-        let sliderH: CGFloat = min(38, max(32, (availH - rowGap * 2 - actionH) * 0.5))
+        let rowGap: CGFloat = min(9, max(6, availH * 0.055))
+        let actionH: CGFloat = min(44, max(38, (availH - rowGap * 2) * 0.36))
+        let sliderH: CGFloat = min(36, max(30, (availH - rowGap * 2 - actionH) * 0.5))
         let stackH = actionH + rowGap + sliderH + rowGap + sliderH
         let stackY = bodyTop + max(0, (availH - stackH) * 0.5)
 
-        // Row 2: Style + Transition + More Settings action pills
-        let actionGap: CGFloat = 8
-        let actionW = max(72, (contentW - actionGap * 2) / 3.0)
-        styleButton.frame = KeyboardThemeResolver.pixelAlign(
-            CGRect(x: contentX, y: stackY, width: actionW, height: actionH),
-            scale: scale
-        )
-        transitionButton.frame = KeyboardThemeResolver.pixelAlign(
-            CGRect(x: contentX + actionW + actionGap, y: stackY, width: actionW, height: actionH),
-            scale: scale
-        )
-        appSettingsButton.frame = KeyboardThemeResolver.pixelAlign(
-            CGRect(x: contentX + (actionW + actionGap) * 2, y: stackY, width: actionW, height: actionH),
-            scale: scale
-        )
+        // Row 2: 6 compact icon + micro-label tiles
+        let buttons = actionButtons
+        let actionGap: CGFloat = 6
+        let actionCount = CGFloat(max(1, buttons.count))
+        let actionW = max(44, (contentW - actionGap * CGFloat(max(0, buttons.count - 1))) / actionCount)
+        for (index, button) in buttons.enumerated() {
+            let x = contentX + CGFloat(index) * (actionW + actionGap)
+            button.frame = KeyboardThemeResolver.pixelAlign(
+                CGRect(x: x, y: stackY, width: actionW, height: actionH),
+                scale: scale
+            )
+        }
 
         // Row 3: Sound & Haptic capsule sliders
         let row3Y = stackY + actionH + rowGap
@@ -1620,7 +2305,7 @@ public final class QuickSettingsDrawerView: UIView {
         let splitX = (soundSlider.frame.maxX + hapticSlider.frame.minX) * 0.5
         let isLeft = point.x < splitX
         if point.y < (styleButton.frame.maxY + soundSlider.frame.minY) * 0.5 {
-            return [styleButton, transitionButton, appSettingsButton].min {
+            return actionButtons.min {
                 abs($0.center.x - point.x) < abs($1.center.x - point.x)
             }
         }
@@ -1692,20 +2377,26 @@ private final class QuickModeTabButton: UIControl {
     }
 }
 
-/// Compact capsule action button matching the liquid capsule slider row.
+/// Compact vertical icon + short-label tile for the Quick Settings icon dock.
 @MainActor
 private final class QuickActionPillButton: UIControl {
+    enum TileState {
+        case active
+        case inactive
+        case neutral
+    }
+
     private let pillView = UIView()
     private let stackView = UIStackView()
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
-    private static let symbolConfig = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+    private static let symbolConfig = UIImage.SymbolConfiguration(pointSize: 14.5, weight: .medium)
 
     override var isHighlighted: Bool {
         didSet {
             guard oldValue != isHighlighted else { return }
             UIView.animate(withDuration: 0.12) {
-                self.pillView.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.97, y: 0.97) : .identity
+                self.pillView.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.95, y: 0.95) : .identity
                 self.pillView.alpha = self.isHighlighted ? 0.72 : 1.0
             }
         }
@@ -1720,9 +2411,9 @@ private final class QuickActionPillButton: UIControl {
         pillView.layer.cornerCurve = .continuous
         addSubview(pillView)
 
-        stackView.axis = .horizontal
+        stackView.axis = .vertical
         stackView.alignment = .center
-        stackView.spacing = 6
+        stackView.spacing = 2
         stackView.isUserInteractionEnabled = false
         pillView.addSubview(stackView)
 
@@ -1730,7 +2421,8 @@ private final class QuickActionPillButton: UIControl {
         iconView.isUserInteractionEnabled = false
         stackView.addArrangedSubview(iconView)
 
-        titleLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
+        titleLabel.font = .systemFont(ofSize: 10, weight: .medium)
+        titleLabel.textAlignment = .center
         titleLabel.isUserInteractionEnabled = false
         stackView.addArrangedSubview(titleLabel)
     }
@@ -1741,7 +2433,7 @@ private final class QuickActionPillButton: UIControl {
     override func layoutSubviews() {
         super.layoutSubviews()
         pillView.frame = bounds
-        pillView.layer.cornerRadius = bounds.height * 0.5
+        pillView.layer.cornerRadius = min(12, bounds.height * 0.28)
         let size = stackView.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         stackView.frame = CGRect(
             x: (bounds.width - size.width) * 0.5,
@@ -1751,23 +2443,52 @@ private final class QuickActionPillButton: UIControl {
         )
     }
 
-    func configure(symbol: String, title: String, theme: KeyboardThemeTokens) {
+    func configure(
+        symbol: String,
+        title: String,
+        accessibilityTitle: String? = nil,
+        state: TileState = .neutral,
+        theme: KeyboardThemeTokens
+    ) {
         backgroundColor = theme.controlUnderlay
         let isDark = theme.isDark
         let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 3.0
-        pillView.backgroundColor = isDark
-            ? UIColor.white.withAlphaComponent(0.08)
-            : UIColor(red: 0.949, green: 0.957, blue: 0.969, alpha: 1.0)
+        let accent = UIColor(theme.accentBackground)
+
         pillView.layer.borderWidth = 1.0 / scale
-        pillView.layer.borderColor = (isDark
-            ? UIColor.white.withAlphaComponent(0.11)
-            : UIColor(theme.keyBorder).withAlphaComponent(0.08)).cgColor
+        switch state {
+        case .active:
+            pillView.backgroundColor = accent.withAlphaComponent(isDark ? 0.22 : 0.12)
+            pillView.layer.borderColor = accent.withAlphaComponent(isDark ? 0.42 : 0.26).cgColor
+            iconView.tintColor = accent
+            titleLabel.textColor = accent
+            accessibilityTraits = [.button, .selected]
+        case .inactive:
+            pillView.backgroundColor = isDark
+                ? UIColor.white.withAlphaComponent(0.08)
+                : UIColor(red: 0.949, green: 0.957, blue: 0.969, alpha: 1.0)
+            pillView.layer.borderColor = (isDark
+                ? UIColor.white.withAlphaComponent(0.11)
+                : UIColor(theme.keyBorder).withAlphaComponent(0.08)).cgColor
+            let muted = UIColor(theme.secondaryText).withAlphaComponent(0.66)
+            iconView.tintColor = muted
+            titleLabel.textColor = muted
+            accessibilityTraits = [.button]
+        case .neutral:
+            pillView.backgroundColor = isDark
+                ? UIColor.white.withAlphaComponent(0.08)
+                : UIColor(red: 0.949, green: 0.957, blue: 0.969, alpha: 1.0)
+            pillView.layer.borderColor = (isDark
+                ? UIColor.white.withAlphaComponent(0.11)
+                : UIColor(theme.keyBorder).withAlphaComponent(0.08)).cgColor
+            iconView.tintColor = UIColor(theme.primaryText)
+            titleLabel.textColor = UIColor(theme.primaryText)
+            accessibilityTraits = [.button]
+        }
+
         iconView.image = UIImage(systemName: symbol, withConfiguration: Self.symbolConfig)
-        iconView.tintColor = UIColor(theme.primaryText)
         titleLabel.text = title
-        titleLabel.textColor = UIColor(theme.primaryText)
-        accessibilityLabel = title
-        accessibilityTraits = [.button]
+        accessibilityLabel = accessibilityTitle ?? title
         setNeedsLayout()
     }
 }
@@ -2007,6 +2728,8 @@ private final class CandidateGridLayoutAttributes: UICollectionViewLayoutAttribu
 @MainActor
 private final class CandidateGridFlowLayout: UICollectionViewFlowLayout {
     var baseColumnCount: Int = 5
+    var firstRowMaxWidth: CGFloat = 0
+    var firstRowMinHeight: CGFloat = 0
     private var cachedAttributes: [CandidateGridLayoutAttributes] = []
     private var cachedContentSize: CGSize = .zero
 
@@ -2042,14 +2765,25 @@ private final class CandidateGridFlowLayout: UICollectionViewFlowLayout {
         }
 
         var y: CGFloat = 0
+        var rowIndex = 0
         var row: [RowItem] = []
         var rowWidthSum: CGFloat = 0
 
-        func flushRow(stretchToFullWidth: Bool) {
+        func rowAvailableWidth(for index: Int) -> CGFloat {
+            if index == 0, firstRowMaxWidth > 0, firstRowMaxWidth < containerWidth {
+                return firstRowMaxWidth
+            }
+            return containerWidth
+        }
+
+        func flushRow(stretchToFullWidth: Bool, availableWidth: CGFloat, rowIndex: Int) {
             guard !row.isEmpty else { return }
-            let rowHeight = row.reduce(CGFloat(0)) { max($0, $1.height) }
+            var rowHeight = row.reduce(CGFloat(0)) { max($0, $1.height) }
+            if rowIndex == 0, firstRowMinHeight > 0 {
+                rowHeight = max(rowHeight, firstRowMinHeight)
+            }
             let extraPerItem = stretchToFullWidth
-                ? max(0, containerWidth - rowWidthSum) / CGFloat(row.count)
+                ? max(0, availableWidth - rowWidthSum) / CGFloat(row.count)
                 : 0
 
             var cursor: CGFloat = 0
@@ -2059,9 +2793,9 @@ private final class CandidateGridFlowLayout: UICollectionViewFlowLayout {
                 cursor += item.minWidth + extraPerItem
                 let snappedRight: CGFloat
                 if isLastInRow && stretchToFullWidth {
-                    snappedRight = containerWidth
+                    snappedRight = availableWidth
                 } else {
-                    snappedRight = min(containerWidth, round(cursor * scale) / scale)
+                    snappedRight = min(availableWidth, round(cursor * scale) / scale)
                 }
                 let indexPath = IndexPath(item: item.index, section: 0)
                 let attrs = CandidateGridLayoutAttributes(forCellWith: indexPath)
@@ -2084,19 +2818,24 @@ private final class CandidateGridFlowLayout: UICollectionViewFlowLayout {
         for index in 0..<itemCount {
             let indexPath = IndexPath(item: index, section: 0)
             let preferred = flowDelegate?.collectionView?(collectionView, layout: self, sizeForItemAt: indexPath) ?? itemSize
-            let width = min(containerWidth, max(1, preferred.width))
+            let availWidth = rowAvailableWidth(for: rowIndex)
+            let width = min(availWidth, max(1, preferred.width))
             let height = max(1, preferred.height)
 
-            if !row.isEmpty && rowWidthSum + width > containerWidth + 0.01 {
-                flushRow(stretchToFullWidth: true)
+            if !row.isEmpty && rowWidthSum + width > availWidth + 0.01 {
+                flushRow(stretchToFullWidth: true, availableWidth: availWidth, rowIndex: rowIndex)
+                rowIndex += 1
             }
-            row.append(RowItem(index: index, minWidth: width, height: height))
-            rowWidthSum += width
+            let currentAvailWidth = rowAvailableWidth(for: rowIndex)
+            let clampedWidth = min(currentAvailWidth, max(1, preferred.width))
+            row.append(RowItem(index: index, minWidth: clampedWidth, height: height))
+            rowWidthSum += clampedWidth
         }
 
         // Stretch the trailing row when no standard column could still fit in the leftover space.
-        let stretchLastRow = (containerWidth - rowWidthSum) < (baseColWidth - 0.5)
-        flushRow(stretchToFullWidth: stretchLastRow)
+        let finalAvailWidth = rowAvailableWidth(for: rowIndex)
+        let stretchLastRow = (finalAvailWidth - rowWidthSum) < (baseColWidth - 0.5)
+        flushRow(stretchToFullWidth: stretchLastRow, availableWidth: finalAvailWidth, rowIndex: rowIndex)
         cachedContentSize = CGSize(width: containerWidth, height: y)
     }
 
